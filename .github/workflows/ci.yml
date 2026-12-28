@@ -134,6 +134,22 @@ jobs:
       - name: Unit tests
         run: nix develop -c just test-unit --verbose --no-tests=pass
 
+  test-doc:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Show the toolchain
+        run: nix develop -c just toolchain
+
+      - name: Doctests
+        run: nix develop -c just test-doc
+
   test-it:
     # Run on push to main, and on PRs only if they're not from a fork
     needs: changes

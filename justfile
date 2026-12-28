@@ -112,6 +112,15 @@ test-it *EXTRA_FLAGS:
 test-e2e *EXTRA_FLAGS:
     cargo nextest run --profile e2e {{EXTRA_FLAGS}} --workspace --all-features
 
+# Run doctests, which nextest does not run (cargo test --doc)
+# RUSTC_BOOTSTRAP: a stable rustdoc ignores the error code of a `compile_fail` block, so a block
+# that fails for the wrong reason would pass
+# --target-dir: build scripts watch that variable, so in the shared directory each switch between
+# this recipe and any other would rebuild most dependencies
+[group: 'test']
+test-doc *EXTRA_FLAGS:
+    RUSTC_BOOTSTRAP=1 cargo test --doc --target-dir target/doctest {{EXTRA_FLAGS}} --workspace --all-features
+
 
 ## Commits
 

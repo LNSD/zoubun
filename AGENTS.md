@@ -6,6 +6,8 @@ Zoubun brings delta stream processing to Apache DataFusion through incremental a
 
 - **Blockchain data** — Process blocks and transactions, with the query engine handling chain reorganizations.
 - **Financial data** — Process market data from exchanges, such as trades and order book updates.
+- **Observability** — Aggregate metrics and join logs with traces to track service latency and error rates as events arrive.
+- **Agent traces** — Trace model calls and tool invocations across an agent run to identify failures and measure latency and token usage.
 
 ## Quick Start
 

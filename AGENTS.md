@@ -1,7 +1,11 @@
 # zoubun - Agent Guide
 
-Zoubun brings delta stream processing to Apache DataFusion: incremental aggregation and joins over
-blockchain data, with chain reorganizations handled inside the query engine rather than around it.
+Zoubun brings delta stream processing to Apache DataFusion through incremental aggregation and joins.
+
+## Domains and Use Cases
+
+- **Blockchain data** — Process blocks and transactions, with the query engine handling chain reorganizations.
+- **Financial data** — Process market data from exchanges, such as trades and order book updates.
 
 ## Quick Start
 

@@ -31,6 +31,10 @@
 //! It must also return **ETags** if a [`FileId`] is ever created again after a delete. Without them,
 //! a [`data::File`] opened before the delete reads the bytes of the new file.
 //!
+//! For files written in parts it must have **a lifecycle rule that removes unfinished multipart
+//! uploads** after some days. A writer that crashes, is dropped or fails to abort leaves parts that
+//! no listing shows, that cost storage, and that nothing in this crate removes.
+//!
 //! The crate has no root parameter. A caller that wants one wraps the backend in
 //! [`object_store::prefix::PrefixStore`].
 //!
@@ -41,6 +45,10 @@
 //!   retired; a retired number can be published again.
 //! - An object is visible with all of its bytes or not at all, and no operation changes its
 //!   content.
+//! - **A [`data::Writer`] is the exception to both.** A file of one part or more replaces a file of
+//!   the same [`FileId`], because object stores have no conditional completion of an upload. The two
+//!   guarantees hold for a written file only while its [`FileId`] is used by one upload, which is the
+//!   caller's duty. The file is still visible whole or not at all.
 //! - After `create` or `publish` returns `Ok`, every later read and listing sees the object, from
 //!   any [`Vfs`] on that backend, until it is deleted or retired.
 //! - After `delete` returns `Ok`, later opens are `NotFound`. A read racing a delete returns the
@@ -63,7 +71,7 @@
 //!
 //! Overwrite, append, truncate, write at an offset, rename, move, copy, links, nested directories,
 //! empty groups, well-known file names, permissions, timestamps, locks, watches, any operation
-//! across two groups, and files larger than one put. No POSIX behaviour is implied.
+//! across two groups, and a create-only upload in parts. No POSIX behaviour is implied.
 //!
 //! # Mistakes that do not compile
 //!

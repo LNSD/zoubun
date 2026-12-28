@@ -3,21 +3,35 @@
 //! Nothing here lists or numbers anything, so a component that is given only [`Files`] cannot
 //! publish or retire an entry.
 
-use std::{
-    ops::Range,
-    sync::Arc,
-};
+mod create;
+pub(crate) mod invariants;
+mod reader;
+pub(crate) mod upload;
+mod writer;
+
+use std::sync::Arc;
 
 use bytes::Bytes;
 use object_store::{
-    GetOptions,
-    GetRange,
     ObjectStore,
     ObjectStoreExt as _,
-    PutMode,
-    path::Path,
 };
 
+pub use self::{
+    create::CreateError,
+    reader::{
+        File,
+        FileRead,
+        ReadError,
+    },
+    writer::{
+        FileWrite,
+        WriteError,
+        Writer,
+        WriterOptions,
+        Written,
+    },
+};
 use crate::{
     keys,
     names::{
@@ -56,21 +70,25 @@ impl Files {
     /// [`Indeterminate`](CreateError::Indeterminate) the file may exist, or may still appear.
     pub async fn create(&self, file: FileId, content: Bytes) -> Result<(), CreateError> {
         let key = keys::file(self.group, file, &self.extension);
-        match self
-            .backend
-            .put_opts(&key, content.into(), PutMode::Create.into())
+        create::put(self.backend.as_ref(), &key, content.into())
             .await
-        {
-            Ok(_) => Ok(()),
-            Err(err @ object_store::Error::AlreadyExists { .. }) => {
-                Err(CreateError::AlreadyExists(err))
-            }
-            Err(
-                err @ (object_store::Error::NotImplemented { .. }
-                | object_store::Error::NotSupported { .. }),
-            ) => Err(CreateError::Unsupported(err)),
-            Err(err) => Err(CreateError::Indeterminate(err)),
-        }
+            .map(|_| ())
+            .map_err(CreateError::of_put)
+    }
+
+    /// Starts writing `file` in chunks, with the default [`WriterOptions`]. Does no I/O.
+    ///
+    /// Two writers of one [`FileId`] are not told apart: see [`Writer`].
+    pub fn writer(&self, file: FileId) -> Writer {
+        self.writer_with(file, WriterOptions::default())
+    }
+
+    /// Starts writing `file` in chunks. Does no I/O.
+    ///
+    /// Two writers of one [`FileId`] are not told apart: see [`Writer`].
+    pub fn writer_with(&self, file: FileId, options: WriterOptions) -> Writer {
+        let key = keys::file(self.group, file, &self.extension);
+        Writer::new(Arc::clone(&self.backend), key, options)
     }
 
     /// Finds `file` and its size. Reads none of its content.
@@ -81,15 +99,25 @@ impl Files {
     pub async fn open(&self, file: FileId) -> Result<File, OpenError> {
         let key = keys::file(self.group, file, &self.extension);
         match self.backend.head(&key).await {
-            Ok(object) => Ok(File {
-                backend: Arc::clone(&self.backend),
+            Ok(object) => Ok(File::new(
+                Arc::clone(&self.backend),
                 key,
-                size: object.size,
-                e_tag: object.e_tag,
-            }),
+                object.size,
+                object.e_tag,
+            )),
             Err(err @ object_store::Error::NotFound { .. }) => Err(OpenError::NotFound(err)),
             Err(err) => Err(OpenError::Failed(err)),
         }
+    }
+
+    /// A reader of `file` for a caller that recorded its size. Does no I/O.
+    ///
+    /// Nothing is checked here. A file that does not exist is
+    /// [`NotFound`](ReadError::NotFound) at the first read, and a `size` that is not the file's is
+    /// not detected at all: the format that recorded it must check it.
+    pub fn file(&self, file: FileId, size: u64) -> File {
+        let key = keys::file(self.group, file, &self.extension);
+        File::new(Arc::clone(&self.backend), key, size, None)
     }
 
     /// Removes `file`. A file that does not exist is `Ok`.
@@ -105,33 +133,6 @@ impl Files {
             Err(err) => Err(DeleteError::Indeterminate(err)),
         }
     }
-}
-
-/// Errors returned by [`Files::create`].
-#[derive(Debug, thiserror::Error)]
-pub enum CreateError {
-    /// A file with this ID and extension exists
-    ///
-    /// This call wrote nothing, provided the backend does not resend a conditional create. It does
-    /// not say who created the file: an earlier attempt of the same writer looks the same as
-    /// another writer's.
-    ///
-    /// On a backend that resends, the file may be this call's own. Read it back and compare the
-    /// content before treating the ID as used by another writer.
-    #[error("The file already exists")]
-    AlreadyExists(#[source] object_store::Error),
-
-    /// The backend answered that it has no conditional create
-    ///
-    /// Nothing was written. No retry can succeed on this backend as it is configured.
-    #[error("The backend has no conditional create")]
-    Unsupported(#[source] object_store::Error),
-
-    /// Any other failure of the write
-    ///
-    /// The file may exist, whole, and may still appear later.
-    #[error("The file may or may not have been created")]
-    Indeterminate(#[source] object_store::Error),
 }
 
 /// Errors returned by [`Files::open`].
@@ -156,78 +157,4 @@ pub enum DeleteError {
     /// The file may exist, and may still disappear later.
     #[error("The file may or may not have been deleted")]
     Indeterminate(#[source] object_store::Error),
-}
-
-/// A file that was found by [`Files::open`].
-///
-/// It holds no content and does not keep the file alive: once the file is deleted, reads are
-/// [`NotFound`](ReadError::NotFound).
-///
-/// That also holds when another file was created under the same ID since, but only on a backend that
-/// returns ETags. On one that does not, reads return the bytes of the new file.
-#[derive(Debug, Clone)]
-pub struct File {
-    backend: Arc<dyn ObjectStore>,
-    key: Path,
-    size: u64,
-    e_tag: Option<String>,
-}
-
-impl File {
-    /// The size of the content in bytes.
-    pub fn size(&self) -> u64 {
-        self.size
-    }
-
-    /// Reads the whole content.
-    ///
-    /// # Errors
-    ///
-    /// [`NotFound`](ReadError::NotFound) when the file was deleted after it was opened.
-    pub async fn read(self) -> Result<Bytes, ReadError> {
-        self.get(None).await
-    }
-
-    /// Reads the bytes of `range`, cut off at the end of the file.
-    ///
-    /// # Errors
-    ///
-    /// [`Failed`](ReadError::Failed) when `range` is empty or starts at or after the end of the
-    /// file. [`NotFound`](ReadError::NotFound) when the file was deleted after it was opened.
-    pub async fn read_range(&self, range: Range<u64>) -> Result<Bytes, ReadError> {
-        self.get(Some(GetRange::Bounded(range))).await
-    }
-
-    async fn get(&self, range: Option<GetRange>) -> Result<Bytes, ReadError> {
-        // An ID can be created again after a delete. Without the condition, a reader that opened
-        // the first file would get the bytes of the second, or some of each over two ranges.
-        let options = GetOptions::new()
-            .with_range(range)
-            .with_if_match(self.e_tag.clone());
-        let content = match self.backend.get_opts(&self.key, options).await {
-            Ok(object) => object.bytes().await,
-            Err(err) => Err(err),
-        };
-        content.map_err(|err| match err {
-            object_store::Error::NotFound { .. } | object_store::Error::Precondition { .. } => {
-                ReadError::NotFound(err)
-            }
-            _ => ReadError::Failed(err),
-        })
-    }
-}
-
-/// Errors returned by [`File::read`] and [`File::read_range`].
-#[derive(Debug, thiserror::Error)]
-pub enum ReadError {
-    /// The file that was opened no longer exists
-    #[error("The file was deleted after it was opened")]
-    NotFound(#[source] object_store::Error),
-
-    /// The backend could not return the content
-    ///
-    /// No part of the content is returned. Safe to retry, unless the range itself is not one the
-    /// file has.
-    #[error("Failed to read the file")]
-    Failed(#[source] object_store::Error),
 }

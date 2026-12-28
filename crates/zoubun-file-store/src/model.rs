@@ -9,6 +9,7 @@ use std::{
         BTreeMap,
         BTreeSet,
     },
+    num::NonZeroUsize,
     ops::{
         Bound,
         Range,
@@ -23,6 +24,7 @@ use crate::{
         DeleteError,
         OpenError,
         ReadError,
+        Written,
     },
     meta::{
         EntryError,
@@ -42,8 +44,8 @@ use crate::{
 /// Every group of one backend that never fails.
 ///
 /// It has the operations and outcomes of [`Catalog`](crate::meta::Catalog),
-/// [`Files`](crate::data::Files) and [`File`](crate::data::File), with the group and the extension
-/// of the handle as arguments. A failure that only a real backend has, such as `Indeterminate`, is
+/// [`Files`](crate::data::Files), [`Writer`](crate::data::Writer) and [`File`](crate::data::File),
+/// with the group and the extension of the handle as arguments. A failure that only a real backend has, such as `Indeterminate`, is
 /// never returned: a model check that needs one adds it as an event of its own world.
 ///
 /// A listing is the collected stream, or the error that ended it. An open file is not modelled:
@@ -185,6 +187,36 @@ impl Namespace {
         }
         self.files.insert(key, content);
         Ok(())
+    }
+
+    /// Closes a writer that was given `content` and cuts it into parts of `part_size`.
+    ///
+    /// A file under one part is created, and a larger one **replaces** a file of the same ID. A
+    /// writer that is not closed changes nothing here. The ETag and the version are `None`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`FileWrite::close`](crate::data::FileWrite::close), without the failures of a real
+    /// backend.
+    pub fn write(
+        &mut self,
+        group: GroupId,
+        extension: &Extension,
+        file: FileId,
+        content: Bytes,
+        part_size: NonZeroUsize,
+    ) -> Result<Written, CreateError> {
+        let size = content.len() as u64;
+        if content.len() < part_size.get() {
+            self.create(group, extension, file, content)?;
+        } else {
+            self.files.insert((group, file, extension.clone()), content);
+        }
+        Ok(Written {
+            size,
+            e_tag: None,
+            version: None,
+        })
     }
 
     /// The size of a file.

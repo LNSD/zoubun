@@ -16,7 +16,7 @@ A replay runs traces of a [specification](quint-spec.md) on the production core,
 - **It calls the production core and holds no protocol rule.** Each action of the specification becomes one event of the core. The driver keeps the core's state and the in-memory seams.
 - **It answers from the real seam.** When the specification says a write succeeded, the driver performs the write and fails if it did not.
 - **It performs only what the core asked for.** The driver keeps the actions that `step` returned, and fails when the trace performs another one.
-- **The whole state is compared after every step.** `from_driver` reads the core and the seams. It never copies a value from the trace.
+- **The whole state is compared after every step.** `from_driver` builds it from [what the production code did](#where-each-variable-comes-from). It never copies a result from the trace.
 
 ```rust
 // ❌ Bad — the driver decides the outcome itself, so the core could do anything here
@@ -33,6 +33,43 @@ putExists(w) => {
 ```
 
 Every branch of the specification's `step` is a named action, because an anonymous one cannot be dispatched. Quint qualifies the variables of an instance module, so the compared struct renames its fields to `<instance>::<module>::<variable>`.
+
+## Where Each Variable Comes From
+
+The trace gives **inputs**: which client acts, what it asks, which fault it meets, that a restart happens. Only the production code and the seam under it give **results**: an outcome, an effect, or a count of either.
+
+| The variable holds | The driver derives it from |
+|---|---|
+| An input, such as who acted last or what a client asked | The step, recorded when the driver carries it out |
+| The state of an actor | The core's state |
+| What is stored, and the writes in flight | The seam, read directly, so that no injected fault can touch the reading |
+| What a caller was told | The value that the call returned |
+| A number the specification gives to something real, such as a version | The real identifiers, numbered in the order the driver first saw them |
+| History, such as how often a claim was sent or confirmed | A record the driver keeps |
+| The label of the step | Nothing: it is the step itself |
+
+- **A result is never taken from the trace.** A history of results changes only on a value that Rust returned or an effect that the seam shows. The name of the action is not evidence.
+- **The label of the step is the only variable left out of the comparison.** The compared struct says so in a comment.
+
+In the example, `claim` makes the call and checks its outcome. That check does not see how often the registry sent the claim.
+
+```rust
+// ❌ Bad — the action's name moves the counter. A registry that sent the claim again after the lost
+// reply still returned "unknown", and passed
+claimLostReply(client, name) => {
+    self.claim(client, name, Fate::LostReply, Outcome::Unknown)?;
+    self.sent += 1;
+},
+```
+
+```rust
+// ✅ Good — the store says how many claims it got, so the second one shows as a difference
+claimLostReply(client, name) => {
+    let before = self.store.puts();
+    self.claim(client, name, Fate::LostReply, Outcome::Unknown)?;
+    self.sent += self.store.puts() - before;
+},
+```
 
 ## A Component With No Core
 
@@ -67,7 +104,8 @@ A replay is `crates/<crate>/tests/quint-<suite>.rs`, in the crate that holds the
 - [ ] The driver fails when the trace performs an action the core did not ask for
 - [ ] Without a core, each permitted outcome is a named action, and the driver compares it with what the component returned
 - [ ] Effects go through the in-memory seam, and the driver fails when the seam disagrees with the trace
-- [ ] The comparison covers every variable of the specification
+- [ ] The comparison covers every variable of the specification, except one that only labels the step
+- [ ] The trace supplies inputs only, and each compared result comes from the core, a returned value or the seam
 - [ ] Sampled traces state their seed, samples and steps
 - [ ] Each trace that failed is a fixed `run`
 

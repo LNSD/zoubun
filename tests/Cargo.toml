@@ -6,8 +6,12 @@ license.workspace = true
 publish = false
 
 [dev-dependencies]
+arrow-array = { version = "60.3", default-features = false }
+arrow-schema = { version = "60.3", default-features = false }
 bytes = "1.12"
 futures = "0.3"
 rand = { version = "0.10", default-features = false, features = ["chacha"] }
+zoubun-diff = { path = "../crates/zoubun-diff" }
 zoubun-file-store = { path = "../crates/zoubun-file-store" }
 zoubun-file-store-testing = { path = "../crates/zoubun-file-store-testing" }
+zoubun-schema = { path = "../crates/zoubun-schema" }

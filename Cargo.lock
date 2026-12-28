@@ -1660,11 +1660,15 @@ dependencies = [
 name = "tests"
 version = "0.1.0"
 dependencies = [
+ "arrow-array",
+ "arrow-schema",
  "bytes",
  "futures",
  "rand 0.10.5",
+ "zoubun-diff",
  "zoubun-file-store",
  "zoubun-file-store-testing",
+ "zoubun-schema",
 ]
 
 [[package]]
@@ -2132,6 +2136,23 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 [[package]]
 name = "zoubun"
 version = "0.1.0"
+
+[[package]]
+name = "zoubun-diff"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-schema",
+ "futures",
+ "proptest",
+ "quint-connect",
+ "serde",
+ "stateright",
+ "thiserror",
+ "tokio",
+ "zoubun-schema",
+]
 
 [[package]]
 name = "zoubun-extractor-evm-rpc"

@@ -1,0 +1,22 @@
+[package]
+name = "zoubun-diff"
+description = "DBSP differentiator for a source that can replace what it delivered: a bounded ring that retracts exactly that"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arrow-array = "60.3"
+arrow-schema = "60.3"
+thiserror = "2.0"
+tokio = { version = "1.55", features = ["sync"] }
+zoubun-schema = { path = "../zoubun-schema" }
+
+[dev-dependencies]
+anyhow = "1.0"
+futures = "0.3"
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+quint-connect = "0.1.2"
+serde = { version = "1.0", features = ["derive"] }
+stateright = "=0.31.0"

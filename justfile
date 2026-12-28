@@ -121,6 +121,7 @@ test-e2e *EXTRA_FLAGS:
 test-doc *EXTRA_FLAGS:
     RUSTC_BOOTSTRAP=1 cargo test --doc --target-dir target/doctest {{EXTRA_FLAGS}} --workspace --all-features
 
+DIFF_SPECS := "crates/zoubun-diff/specs"
 FILE_STORE_SPECS := "crates/zoubun-file-store/specs"
 TAIL_SPECS := "crates/zoubun-table-mast/specs"
 
@@ -131,6 +132,10 @@ test-quint: check-quint replay-quint
 # Type-check the specifications, run their fixed scenarios and sample traces (quint)
 [group: 'test']
 check-quint:
+    quint typecheck {{DIFF_SPECS}}/ring_test.qnt
+    quint test {{DIFF_SPECS}}/ring_test.qnt --main ring_test
+    quint test {{DIFF_SPECS}}/ring_test.qnt --main without_kept_orphans
+    quint run {{DIFF_SPECS}}/ring_test.qnt --main ring_test --step weightedStep --invariant holds --seed 23 --max-samples 200 --max-steps 40
     quint typecheck {{FILE_STORE_SPECS}}/file_store_test.qnt
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main file_store_test
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_atomic_create

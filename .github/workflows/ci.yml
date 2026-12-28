@@ -96,6 +96,27 @@ jobs:
       - name: Run clippy
         run: just clippy --all-features ${{ matrix.extra-flags }}
 
+  # The check that branch protection requires for `lint`. A skipped matrix reports one check named
+  # after the raw expression, so requiring `lint (debug)` would block documentation-only changes.
+  lint-result:
+    needs: [changes, lint]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require lint to have passed, or to be skipped for a documentation-only change
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: |
+          echo "changes: $CHANGES_RESULT, lint: $LINT_RESULT"
+          if [ "$CHANGES_RESULT" != success ]; then
+            exit 1
+          fi
+          if [ "$LINT_RESULT" != success ] && [ "$LINT_RESULT" != skipped ]; then
+            exit 1
+          fi
+
   ## Tests
   test-unit:
     needs: changes

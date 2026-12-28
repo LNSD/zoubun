@@ -15,24 +15,34 @@ cargo-clean:
 
 ## Code formatting and linting
 
+# Fail unless RUSTFMT names a nightly rustfmt: a stable one only warns about the unstable options in
+# `rustfmt.toml`, formats without them and exits 0
+_require-nightly-rustfmt:
+    #!/usr/bin/env bash
+    if ! "${RUSTFMT:-false}" --version 2> /dev/null | grep -q nightly; then
+        >&2 echo "ERROR: formatting needs the nightly rustfmt of the Nix shell ❌"
+        >&2 echo "Run the recipe in the shell: nix develop -c just <recipe>"
+        exit 1
+    fi
+
 alias format := fmt
 
 # Format Rust code (cargo fmt --all)
 [group: 'format']
-fmt:
-    cargo +nightly fmt --all
+fmt: _require-nightly-rustfmt
+    cargo fmt --all
 
 alias format-check := fmt-check
 
 # Check Rust code format (cargo fmt --check)
 [group: 'format']
-fmt-check:
-    cargo +nightly fmt --all -- --check
+fmt-check: _require-nightly-rustfmt
+    cargo fmt --all -- --check
 
 # Format specific Rust file (cargo fmt <file>)
 [group: 'format']
-fmt-file FILE:
-    cargo +nightly fmt -- {{FILE}}
+fmt-file FILE: _require-nightly-rustfmt
+    cargo fmt -- {{FILE}}
 
 
 ## Check
@@ -181,6 +191,14 @@ check-commit-msg RANGE="origin/main..HEAD" *EXTRA_FLAGS:
 
 
 ## Misc
+
+# Print the compiler and the formatter in use, with their paths
+[group: 'misc']
+toolchain:
+    @command -v rustc cargo
+    @rustc --version
+    @echo "${RUSTFMT:-RUSTFMT is not set}"
+    @"${RUSTFMT:-false}" --version
 
 PRECOMMIT_CONFIG := ".github/pre-commit-config.yaml"
 PRECOMMIT_DEFAULT_HOOKS := "pre-commit commit-msg pre-push"

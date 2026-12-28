@@ -1,7 +1,7 @@
 ---
 name: code-check
 description: Validate and lint Rust code after changes. Use after editing Rust files, when user mentions compilation errors, type checking, linting, clippy warnings, or before commits/PRs. Prefers IDE/rust-analyzer diagnostics when available, defaults to per-crate `just` commands, and auto-fixes clippy lints with `--fix`.
-allowed-tools: Bash(just check:*) Bash(just check-crate:*) Bash(just clippy:*) Bash(just clippy-crate:*) mcp__ide__getDiagnostics LSP
+allowed-tools: Bash(just check:*) Bash(just check-crate:*) Bash(just clippy:*) Bash(just clippy-crate:*) Bash(nix develop -c just check:*) Bash(nix develop -c just check-crate:*) Bash(nix develop -c just clippy:*) Bash(nix develop -c just clippy-crate:*) mcp__ide__getDiagnostics LSP
 ---
 
 # Code Checking Skill
@@ -59,6 +59,8 @@ Use this stage only when the current agent runtime exposes Rust IDE or LSP diagn
 **Stage 0 is advisory, never terminal.** Stage 1 remains mandatory even when Stage 0 is clean: rust-analyzer may be stale, and `--all-targets` catches tests/examples/benches that rust-analyzer typically skips by default.
 
 ## Available Commands
+
+Commands below are written as `just <recipe>`. Run them in the Nix shell, as `nix develop -c just <recipe>`, unless direnv has loaded it; `AGENTS.md` has the details.
 
 ### Check Rust Code
 ```bash
@@ -174,7 +176,7 @@ Edit in `crates/zoubun/src/…` changing a trait signature. Blast-radius signals
 
 ## Pre-approved Commands
 
-These commands can run without user permission:
+These commands can run without user permission, directly or through `nix develop -c`:
 - `mcp__ide__getDiagnostics` — read-only; provided by the `rust-analyzer-lsp` plugin.
 - `LSP` tool operations against `.rs` files — read-only; also powered by `rust-analyzer-lsp`.
 - `just check` — safe, read-only compilation check.

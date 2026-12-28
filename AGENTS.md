@@ -17,7 +17,20 @@ If you are an AI agent working on this repository, follow these rules first:
 4. Fix all compile errors and clippy warnings. Do not leave known warnings behind.
 5. Keep changes small, compliant with the code rules, and aligned with feature docs.
 
-Testing default: run tests only after `/code-format` and `/code-check` are green. Default to per-crate unit tests. Escalate only for public API changes, shared types, foundation crates, manifest changes, or integration/e2e signals. The e2e tier spawns Anvil and needs it on `PATH`. For model tests, model checks, simulations, Quint checks and benchmarks, the commands are in `docs/code/test-running.md`.
+### Toolchain
+
+The Nix flake (`flake.nix`, `flake.lock`) is the only source of the Rust toolchain and the project tools, locally and in CI. Run every recipe that this file or a skill names as `nix develop -c just <recipe>`, unless direnv has already loaded the shell. Run `just test` and `just test-e2e` as `nix develop .#e2e -c just <recipe>` even with direnv, which loads only the default shell: both include the e2e tier, which needs Anvil. Use `nix develop .#quint` for Quint. Commit and push from the shell when the git hooks are installed. Add a missing tool to `flake.nix` instead of installing it globally.
+
+When `nix` is not on `PATH`, the agent's shell may have skipped the Nix profile. Check the default one before reporting Nix missing:
+
+```bash
+command -v nix || { [ -x /nix/var/nix/profiles/default/bin/nix ] && export PATH="/nix/var/nix/profiles/default/bin:$PATH"; }
+command -v nix || echo "Nix is not installed: see https://nixos.org/download" >&2
+```
+
+### Testing default
+
+Run tests only after `/code-format` and `/code-check` are green. Default to per-crate unit tests. Escalate only for public API changes, shared types, foundation crates, manifest changes, or integration/e2e signals. The e2e tier spawns Anvil, which the `e2e` shell provides. For model tests, model checks, simulations, Quint checks and benchmarks, the commands are in `docs/code/test-running.md`.
 
 ## Authority Order
 

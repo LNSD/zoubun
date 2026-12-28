@@ -1,12 +1,12 @@
 ---
 name: code-test
-description: Run targeted tests after format/check/clippy are green. Defaults to per-crate unit tests; escalates tier (integration/e2e) or scope (workspace) only on explicit signals. The e2e tier spawns Anvil and is skipped locally when the binary is missing.
-allowed-tools: Bash(just test:*) Bash(just test-unit:*) Bash(just test-it:*) Bash(just test-e2e:*) Bash(cargo nextest run:*) Bash(cargo nextest list:*)
+description: Run targeted tests after format/check/clippy are green. Defaults to per-crate unit tests; escalates tier (integration/e2e) or scope (workspace) only on explicit signals. The e2e tier spawns Anvil and runs in the `e2e` Nix shell, which provides it.
+allowed-tools: Bash(just test:*) Bash(just test-unit:*) Bash(just test-it:*) Bash(just test-e2e:*) Bash(cargo nextest run:*) Bash(cargo nextest list:*) Bash(nix develop .#e2e -c just test:*) Bash(nix develop -c just test-unit:*) Bash(nix develop -c just test-it:*) Bash(nix develop .#e2e -c just test-e2e:*) Bash(nix develop -c cargo nextest run:*) Bash(nix develop -c cargo nextest list:*)
 ---
 
 # Code Testing Skill
 
-Runs project tests via cargo-nextest. Install with `just install-cargo-nextest` if missing.
+Runs project tests via cargo-nextest, which the Nix shell provides. Run the commands below as `nix develop -c <command>`, unless direnv has loaded the shell. `just test` and `just test-e2e` include the e2e tier, so run them as `nix develop .#e2e -c just <recipe>` even with direnv, which loads only the default shell without Anvil.
 
 ## Prerequisite
 
@@ -41,17 +41,18 @@ If none fire, the change is internal — per-crate unit is enough.
 | `cargo nextest run --profile unit -p <crate>` | Default. Per-crate unit tests.                                                    |
 | `just test-unit`                              | All unit tests (workspace, `unit` profile). No external deps.                     |
 | `just test-it [-p <crate>]`          | `<crate>/tests/` targets and in-tree `it_*` modules (`integration` profile).      |
-| `just test-e2e`                               | Top-level `tests` package (`e2e` profile). Spawns Anvil; needs `anvil` on `PATH`. |
+| `just test-e2e`                               | Top-level `tests` package (`e2e` profile). Spawns Anvil; needs the `e2e` shell. |
 | See `docs/code/test-running.md`               | Model tests, model checks, simulations, Quint checks and benchmarks.             |
-| `just test`                                   | Full workspace, all tiers. Slowest; reserve for pre-PR sweeps.                    |
+| `just test`                                   | Full workspace, all tiers; needs the `e2e` shell. Slowest; reserve for pre-PR sweeps.                    |
 
 Flags (append to any command): `-p <crate>`, `-E '<filter>'`, `test_name` substring, `-- --show-output`.
 
 ### The e2e tier and Anvil
 
 The e2e package spawns a local Anvil node per test (`tests/src/fixtures/anvil.rs`) to mine blocks and
-trigger reorgs against a real EVM RPC surface. Anvil ships with Foundry: without `anvil` on `PATH`
-the tier cannot run locally — defer it to CI and say so rather than reporting a pass.
+trigger reorgs against a real EVM RPC surface. Anvil ships with Foundry, which only
+the `e2e` shell adds: use `nix develop .#e2e`. Where that shell cannot run, defer the tier to CI and say so
+rather than reporting a pass.
 
 Tier boundaries are declared in `.config/nextest.toml`; the tiers themselves are documented in
 `docs/code/test-organization.md`.
@@ -60,14 +61,14 @@ Tier boundaries are declared in `.config/nextest.toml`; the tiers themselves are
 
 - Running tests before `/code-check` is green.
 - Using `just test-unit` (workspace) when the change is internal to a single crate — use per-crate unit.
-- Reporting the e2e tier as passing when `anvil` is not installed.
+- Reporting the e2e tier as passing when it ran without `anvil`.
 - Using `cargo test` — always `cargo nextest run` or a justfile wrapper.
 - Filtering on an `it_*` name under the `unit` profile — the profile excludes it, so nothing runs.
 - Skipping tests on a behavior change (docs/comments-only is the only acceptable skip).
 
 ## Pre-approved commands
 
-Runnable without user permission: `cargo nextest run --profile unit -p <crate>`, `just test-unit`,
+Runnable without user permission, directly or through `nix develop -c`: `cargo nextest run --profile unit -p <crate>`, `just test-unit`,
 `just test-it`.
 
 ## Debugging logs

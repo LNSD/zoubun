@@ -1,3 +1,4 @@
 //! Simulations: one seed decides everything that could differ between two runs.
 
+mod diff;
 mod file_store;

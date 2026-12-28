@@ -121,7 +121,8 @@ test-e2e *EXTRA_FLAGS:
 test-doc *EXTRA_FLAGS:
     RUSTC_BOOTSTRAP=1 cargo test --doc --target-dir target/doctest {{EXTRA_FLAGS}} --workspace --all-features
 
-QUINT_SPECS := "crates/zoubun-file-store/specs"
+FILE_STORE_SPECS := "crates/zoubun-file-store/specs"
+TAIL_SPECS := "crates/zoubun-table-mast/specs"
 
 # Check the Quint specifications and replay their traces (needs `nix develop .#quint`)
 [group: 'test']
@@ -130,12 +131,16 @@ test-quint: check-quint replay-quint
 # Type-check the specifications, run their fixed scenarios and sample traces (quint)
 [group: 'test']
 check-quint:
-    quint typecheck {{QUINT_SPECS}}/file_store_test.qnt
-    quint test {{QUINT_SPECS}}/file_store_test.qnt --main file_store_test
-    quint test {{QUINT_SPECS}}/file_store_test.qnt --main without_atomic_create
-    quint test {{QUINT_SPECS}}/file_store_test.qnt --main without_consistent_read
-    quint test {{QUINT_SPECS}}/file_store_test.qnt --main without_consistent_list
-    quint run {{QUINT_SPECS}}/file_store_test.qnt --main file_store_test --step weightedStep --seed 28 --max-samples 1000 --max-steps 40
+    quint typecheck {{FILE_STORE_SPECS}}/file_store_test.qnt
+    quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main file_store_test
+    quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_atomic_create
+    quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_consistent_read
+    quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_consistent_list
+    quint run {{FILE_STORE_SPECS}}/file_store_test.qnt --main file_store_test --step weightedStep --seed 28 --max-samples 1000 --max-steps 40
+    quint typecheck {{TAIL_SPECS}}/live_tail_test.qnt
+    quint test {{TAIL_SPECS}}/live_tail_test.qnt --main live_tail_test
+    quint test {{TAIL_SPECS}}/live_tail_test.qnt --main without_finality
+    quint run {{TAIL_SPECS}}/live_tail_test.qnt --main live_tail_test --invariants contentIsCanonical readGoesOn forgottenIsFinal --seed 4 --max-samples 1000 --max-steps 40
 
 # Replay traces of the specifications on the crates (profile: quint)
 [group: 'test']

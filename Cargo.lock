@@ -1857,3 +1857,15 @@ dependencies = [
  "thiserror",
  "zoubun-file-store",
 ]
+
+[[package]]
+name = "zoubun-table-mast"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "quint-connect",
+ "serde",
+ "stateright",
+ "thiserror",
+ "tokio",
+]

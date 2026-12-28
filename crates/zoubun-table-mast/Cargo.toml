@@ -1,0 +1,17 @@
+[package]
+name = "zoubun-table-mast"
+description = "Materialized Aggregate State Table: streaming aggregate state that survives its worker"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror = "2.0"
+
+[dev-dependencies]
+anyhow = "1.0"
+quint-connect = "0.1.2"
+serde = { version = "1.0", features = ["derive"] }
+stateright = "=0.31.0"
+tokio = { version = "1.55", features = ["macros", "rt"] }

@@ -25,5 +25,7 @@ anyhow = "1.0"
 async-trait = "0.1"
 object_store = { version = "0.14", default-features = false }
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+quint-connect = "0.1.2"
+stateright = "=0.31.0"
 tokio = { version = "1.55", features = ["macros", "rt"] }
 zoubun-file-store-testing = { path = "../zoubun-file-store-testing" }

@@ -206,6 +206,7 @@ Pragmatism Caveat to argue a decision.
 - Never expose secrets, keys, or credentials. Use environment variables and existing config patterns.
 - Validate external input at boundaries; keep trusted domain code simple.
 - Preserve type safety. Prefer types that prevent invalid states.
+- Hold each guarantee at the lowest level that can hold it: a type first, then a Rust predicate with its test or model check. Quint states only what those cannot, which is what depends on interleaving, faults, restarts or an outside system's promise. It never repeats what Rust already holds (`docs/code/quint-spec.md`).
 - Follow existing async patterns; this codebase uses async/await heavily.
 - Follow structured logging guidance from `docs/code/logging.md` and `docs/code/logging-errors.md` when adding logs or reporting errors.
 - Keep docs and code in sync in the same change.

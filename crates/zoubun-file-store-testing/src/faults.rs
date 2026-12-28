@@ -4,6 +4,10 @@
 //! caller as soon as it is sent: it is *in flight* until it is applied, and it stays in flight when
 //! its caller got an error or was dropped. [`FaultStore::land`] applies such a write, at any later
 //! point.
+//!
+//! A multipart upload shows nothing until it is completed. The completion is a write like a put,
+//! with the same fates, except that it replaces an object that is there. One that was sent can still
+//! be applied after the upload was aborted, because a store may work on both at once.
 
 use std::{
     collections::{
@@ -40,6 +44,7 @@ use object_store::{
     PutOptions,
     PutPayload,
     PutResult,
+    UploadPart,
     memory::InMemory,
     path::Path,
 };
@@ -70,6 +75,39 @@ pub enum Fate {
 
 /// Identifies a request. Requests are numbered from 0 in the order they were sent.
 pub type RequestId = usize;
+
+/// What a request asks of the store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    /// A put, conditional or not
+    Put,
+    /// The start of a multipart upload
+    StartUpload,
+    /// One part of an upload. Stored late, it is as good as lost: no upload is completed after a
+    /// part has failed.
+    PutPart,
+    /// The end of an upload, which makes the object visible
+    CompleteUpload,
+    /// The removal of the parts of an upload
+    AbortUpload,
+    /// A delete
+    Delete,
+    /// A get, or a head
+    Get,
+    /// A listing
+    List,
+}
+
+/// One request as it was sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// What it asks
+    pub operation: Operation,
+    /// The physical key, or the prefix of a listing
+    pub key: String,
+    /// What happens to it
+    pub fate: Fate,
+}
 
 /// What a write did when it was applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +178,14 @@ impl FaultStore {
         }
     }
 
+    /// The same objects, reached by a way on which nothing fails and nothing is recorded.
+    pub fn without_faults(&self) -> Self {
+        Self {
+            objects: Arc::clone(&self.objects),
+            ..Self::scripted()
+        }
+    }
+
     /// Sets the fate of the next request that has none yet.
     ///
     /// # Panics
@@ -160,7 +206,13 @@ impl FaultStore {
 
     /// The fate of every request so far, by [`RequestId`].
     pub fn requests(&self) -> Vec<Fate> {
-        self.state().requests.clone()
+        let state = self.state();
+        state.requests.iter().map(|request| request.fate).collect()
+    }
+
+    /// The requests from number `first` on.
+    pub fn requests_from(&self, first: RequestId) -> Vec<Request> {
+        self.state().requests[first..].to_vec()
     }
 
     /// Every write that was applied, in that order.
@@ -250,10 +302,14 @@ impl FaultStore {
     }
 
     /// Registers a request, and decides its fate and how often it gives up its turn.
-    fn send(&self, kind: Kind) -> Sent {
+    fn send(&self, operation: Operation, key: &Path) -> Sent {
         let mut state = self.state();
-        let (fate, pauses) = state.driver.decide(kind);
-        state.requests.push(fate);
+        let (fate, pauses) = state.driver.decide(operation);
+        state.requests.push(Request {
+            operation,
+            key: key.to_string(),
+            fate,
+        });
         Sent {
             request: state.requests.len() - 1,
             fate,
@@ -263,10 +319,11 @@ impl FaultStore {
 
     async fn write(
         &self,
+        operation: Operation,
         key: Path,
         put: Option<(Bytes, PutOptions)>,
     ) -> object_store::Result<PutResult> {
-        let sent = self.send(Kind::Write);
+        let sent = self.send(operation, &key);
         if sent.fate == Fate::FailBefore {
             pause(sent.pauses.0).await;
             return Err(timed_out());
@@ -294,6 +351,18 @@ impl FaultStore {
             reply
         } else {
             Err(timed_out())
+        }
+    }
+
+    /// Sends a request of an upload that changes nothing anyone can see, and says whether it is
+    /// applied and how it is answered.
+    async fn prepare(&self, operation: Operation, key: &Path) -> (bool, object_store::Result<()>) {
+        let sent = self.send(operation, key);
+        pause(sent.pauses.0 + sent.pauses.1).await;
+        match sent.fate {
+            Fate::Answer => (true, Ok(())),
+            Fate::LostReply => (true, Err(timed_out())),
+            _ => (false, Err(timed_out())),
         }
     }
 
@@ -345,7 +414,8 @@ impl FaultStore {
         prefix: Option<&Path>,
         offset: Option<&Path>,
     ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
-        let sent = self.send(Kind::List);
+        let nowhere = Path::default();
+        let sent = self.send(Operation::List, prefix.unwrap_or(&nowhere));
         let remaining = match sent.fate {
             Fate::Answer => None,
             Fate::FailBefore => Some(0),
@@ -387,16 +457,22 @@ impl ObjectStore for FaultStore {
         payload: PutPayload,
         options: PutOptions,
     ) -> object_store::Result<PutResult> {
-        self.write(location.clone(), Some((payload.into(), options)))
-            .await
+        let put = Some((payload.into(), options));
+        self.write(Operation::Put, location.clone(), put).await
     }
 
     async fn put_multipart_opts(
         &self,
-        _: &Path,
+        location: &Path,
         _: PutMultipartOptions,
     ) -> object_store::Result<Box<dyn MultipartUpload>> {
-        Err(not_implemented("put_multipart"))
+        let (_, reply) = self.prepare(Operation::StartUpload, location).await;
+        reply?;
+        Ok(Box::new(Upload {
+            store: self.clone(),
+            key: location.clone(),
+            parts: Arc::default(),
+        }))
     }
 
     async fn get_opts(
@@ -404,7 +480,7 @@ impl ObjectStore for FaultStore {
         location: &Path,
         options: GetOptions,
     ) -> object_store::Result<GetResult> {
-        let sent = self.send(Kind::Read);
+        let sent = self.send(Operation::Get, location);
         let head = options.head;
         pause(sent.pauses.0).await;
         let reply = self.objects.get_opts(location, options).await;
@@ -425,7 +501,9 @@ impl ObjectStore for FaultStore {
             .and_then(move |location| {
                 let store = store.clone();
                 async move {
-                    store.write(location.clone(), None).await?;
+                    store
+                        .write(Operation::Delete, location.clone(), None)
+                        .await?;
                     Ok(location)
                 }
             })
@@ -445,7 +523,8 @@ impl ObjectStore for FaultStore {
     }
 
     async fn list_with_delimiter(&self, prefix: Option<&Path>) -> object_store::Result<ListResult> {
-        let sent = self.send(Kind::List);
+        let nowhere = Path::default();
+        let sent = self.send(Operation::List, prefix.unwrap_or(&nowhere));
         pause(sent.pauses.0).await;
         let reply = self.objects.list_with_delimiter(prefix).await;
         pause(sent.pauses.1).await;
@@ -464,7 +543,7 @@ impl ObjectStore for FaultStore {
 #[derive(Debug)]
 struct State {
     driver: Driver,
-    requests: Vec<Fate>,
+    requests: Vec<Request>,
     effects: Vec<(RequestId, Effect)>,
     in_flight: BTreeMap<RequestId, Write>,
 }
@@ -484,29 +563,101 @@ enum Driver {
     Script(VecDeque<Fate>),
 }
 
-#[derive(Debug, Clone, Copy)]
-enum Kind {
-    Write,
-    Read,
-    List,
+/// An upload that was started.
+#[derive(Debug)]
+struct Upload {
+    store: FaultStore,
+    key: Path,
+    /// The content of each part in its order, or `None` while it is not stored.
+    parts: Arc<Mutex<Vec<Option<Bytes>>>>,
+}
+
+impl Upload {
+    fn parts(&self) -> MutexGuard<'_, Vec<Option<Bytes>>> {
+        // As in `FaultStore::state`.
+        self.parts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait::async_trait]
+impl MultipartUpload for Upload {
+    fn put_part(&mut self, content: PutPayload) -> UploadPart {
+        let number = {
+            let mut parts = self.parts();
+            parts.push(None);
+            parts.len() - 1
+        };
+        let upload = Self {
+            store: self.store.clone(),
+            key: self.key.clone(),
+            parts: Arc::clone(&self.parts),
+        };
+        async move {
+            let sent = upload.store.prepare(Operation::PutPart, &upload.key);
+            let (stored, reply) = sent.await;
+            if stored && let Some(part) = upload.parts().get_mut(number) {
+                *part = Some(content.into());
+            }
+            reply
+        }
+        .boxed()
+    }
+
+    async fn complete(&mut self) -> object_store::Result<PutResult> {
+        let parts = self.parts().iter().cloned().collect::<Option<Vec<_>>>();
+        let Some(parts) = parts.filter(|parts| !parts.is_empty()) else {
+            return Err(object_store::Error::Generic {
+                store: "FaultStore",
+                source: "the upload has no parts, or not all of them".into(),
+            });
+        };
+        let put = (parts.concat().into(), PutMode::Overwrite.into());
+        let key = self.key.clone();
+        self.store
+            .write(Operation::CompleteUpload, key, Some(put))
+            .await
+    }
+
+    async fn abort(&mut self) -> object_store::Result<()> {
+        let sent = self.store.prepare(Operation::AbortUpload, &self.key);
+        let (removed, reply) = sent.await;
+        if removed {
+            self.parts().clear();
+        }
+        reply
+    }
 }
 
 /// Turns a request gives up before it is applied, and before it is answered.
 type Pauses = (u32, u32);
 
 impl Driver {
-    fn decide(&mut self, kind: Kind) -> (Fate, Pauses) {
+    fn decide(&mut self, operation: Operation) -> (Fate, Pauses) {
         match self {
             Self::Script(fates) => (fates.pop_front().unwrap_or(Fate::Answer), (0, 0)),
             Self::Seed(rng) => {
-                let fate = match (kind, rng.random_range(0..100)) {
-                    (Kind::Write, 0..8) => Fate::FailBefore,
-                    (Kind::Write, 8..18) => Fate::LostReply,
-                    (Kind::Write, 18..32) => Fate::Late,
-                    (Kind::Read, 0..5) => Fate::FailBefore,
-                    (Kind::Read, 5..10) => Fate::LostReply,
-                    (Kind::List, 0..20) => Fate::BreakAfter(rng.random_range(0..3)),
-                    _ => Fate::Answer,
+                let roll = rng.random_range(0..100);
+                let fate = match operation {
+                    Operation::Get => match roll {
+                        0..5 => Fate::FailBefore,
+                        5..10 => Fate::LostReply,
+                        _ => Fate::Answer,
+                    },
+                    Operation::List => match roll {
+                        0..20 => Fate::BreakAfter(rng.random_range(0..3)),
+                        _ => Fate::Answer,
+                    },
+                    Operation::Put
+                    | Operation::StartUpload
+                    | Operation::PutPart
+                    | Operation::CompleteUpload
+                    | Operation::AbortUpload
+                    | Operation::Delete => match roll {
+                        0..8 => Fate::FailBefore,
+                        8..18 => Fate::LostReply,
+                        18..32 => Fate::Late,
+                        _ => Fate::Answer,
+                    },
                 };
                 (fate, (rng.random_range(0..3), rng.random_range(0..3)))
             }

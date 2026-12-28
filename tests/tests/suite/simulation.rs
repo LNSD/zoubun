@@ -2,3 +2,4 @@
 
 mod diff;
 mod file_store;
+mod table_zail;

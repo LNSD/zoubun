@@ -1,0 +1,5 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "The tighter token budget skills-docs.md sets for the docs-* skills.",
+  "tokens": 3500
+}

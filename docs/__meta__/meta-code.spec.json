@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "What meta-code.md adds for the code spec family: every spec it governs is named code or code-<namespace>.",
+  "frontmatter": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "pattern": "^code(?:-[a-z0-9]+)*$"
+      }
+    }
+  }
+}

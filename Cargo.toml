@@ -1,0 +1,12 @@
+[workspace]
+members = [
+  "crates/zoubun",
+  "tests",
+]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+repository = "https://github.com/LNSD/zoubun"

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "What code-rust.md adds for the rust-* rules in docs/code/: type core and global scope.",
+  "frontmatter": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "pattern": "^rust-"
+      },
+      "type": {
+        "const": "core"
+      },
+      "scope": {
+        "const": "global"
+      }
+    }
+  }
+}

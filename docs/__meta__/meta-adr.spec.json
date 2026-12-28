@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "What meta-adr.md adds for the adr spec family: every spec it governs is named adr or adr-<namespace>.",
+  "frontmatter": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "pattern": "^adr(?:-[a-z0-9]+)*$"
+      }
+    }
+  }
+}

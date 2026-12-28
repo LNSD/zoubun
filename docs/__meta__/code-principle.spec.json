@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "What code-principle.md adds for the principle-* rules in docs/code/: type principle and global scope, and the Rule, Examples, Why It Matters and Pragmatism Caveat sections in that order before the Checklist.",
+  "frontmatter": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "pattern": "^principle-"
+      },
+      "type": {
+        "const": "principle"
+      },
+      "scope": {
+        "const": "global"
+      }
+    }
+  },
+  "outline": [
+    {
+      "section": "Rule",
+      "description": "What to do and what not to do, and how to recognize a violation."
+    },
+    {
+      "section": "Examples",
+      "description": "Bad/Good Rust pairs, Bad first, each with a line of context."
+    },
+    {
+      "section": "Why It Matters",
+      "description": "The cost the rule avoids."
+    },
+    {
+      "section": "Pragmatism Caveat",
+      "optional": true,
+      "description": "When bending the rule is the better call."
+    },
+    {
+      "section": "Checklist"
+    },
+    {
+      "section": "References",
+      "optional": true
+    },
+    {
+      "section": "External References",
+      "optional": true
+    }
+  ]
+}

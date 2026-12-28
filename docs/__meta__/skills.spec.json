@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "Structure and token budget for every agent skill's SKILL.md. The prose authority is skills.md; the Agent Skills specification remains the frontmatter and link floor.",
+  "empty_sections": "forbidden",
+  "tokens": 10000,
+  "outline": [
+    {
+      "any": true
+    }
+  ]
+}

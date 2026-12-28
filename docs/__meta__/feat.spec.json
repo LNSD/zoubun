@@ -1,0 +1,146 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "Frontmatter, section order and token budget for a feature doc in docs/feat/. The prose authority is feat.md: section 2 for the frontmatter and section 4 for the structure. Summary, Table of Contents and Key Concepts open every document in that order, and References closes it; the type-dependent sections between them (Usage for a feature, Implementation for a component) are left to review, since an outline cannot vary by type.",
+  "frontmatter": {
+    "type": "object",
+    "required": [
+      "name",
+      "description",
+      "type",
+      "maturity",
+      "components"
+    ],
+    "additionalProperties": false,
+    "properties": {
+      "name": {
+        "type": "string",
+        "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+      },
+      "description": {
+        "type": "string",
+        "minLength": 1,
+        "allOf": [
+          {
+            "pattern": "Load when",
+            "$comment": "The trigger clause naming when an agent loads the document."
+          },
+          {
+            "not": {
+              "pattern": "\\.\\s*$"
+            },
+            "$comment": "No trailing period."
+          }
+        ]
+      },
+      "type": {
+        "enum": [
+          "meta",
+          "feature",
+          "component"
+        ]
+      },
+      "maturity": {
+        "enum": [
+          "stable",
+          "experimental",
+          "unstable",
+          "development"
+        ],
+        "description": "The feature's maturity, never the document's status."
+      },
+      "components": {
+        "type": "string",
+        "pattern": "^[a-z]+:[a-z0-9_-]+(?:,\\s*[a-z]+:[a-z0-9_-]+)*$",
+        "description": "Prefixed, comma-separated: crate:zoubun-sql,crate:zoubun."
+      },
+      "status": {
+        "enum": [
+          "draft",
+          "stable",
+          "deprecated"
+        ],
+        "description": "Document lifecycle; absent means stable."
+      },
+      "generated": {
+        "type": "object",
+        "required": [
+          "by"
+        ],
+        "properties": {
+          "by": {
+            "type": "string",
+            "minLength": 1
+          },
+          "at": {
+            "type": "string",
+            "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+          }
+        }
+      },
+      "verified": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "by"
+            ],
+            "properties": {
+              "by": {
+                "type": "string",
+                "minLength": 1
+              },
+              "at": {
+                "type": "string",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+              }
+            }
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "by"
+              ],
+              "properties": {
+                "by": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "at": {
+                  "type": "string",
+                  "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$"
+                }
+              }
+            },
+            "minItems": 1
+          }
+        ]
+      }
+    }
+  },
+  "empty_sections": "forbidden",
+  "tokens": 6500,
+  "outline": [
+    {
+      "section": "Summary",
+      "description": "Two to four sentences expanding on the frontmatter description."
+    },
+    {
+      "section": "Table of Contents",
+      "description": "Links to every section."
+    },
+    {
+      "section": "Key Concepts",
+      "description": "The core terminology and definitions."
+    },
+    {
+      "any": true
+    },
+    {
+      "section": "References",
+      "optional": true,
+      "description": "Cross-references to other feature docs, each with its relationship."
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://raw.githubusercontent.com/lnsd/lorecraft/v0.4.0/docs/schemas/structure.spec.json",
+  "description": "What code-crate.md adds for the crate-* rules in docs/code/: type crate, and a scope naming one crate directory.",
+  "frontmatter": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "pattern": "^crate-"
+      },
+      "type": {
+        "const": "crate"
+      },
+      "scope": {
+        "pattern": "^crate:"
+      }
+    }
+  }
+}

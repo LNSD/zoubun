@@ -124,14 +124,15 @@ test-doc *EXTRA_FLAGS:
 DIFF_SPECS := "crates/zoubun-diff/specs"
 FILE_STORE_SPECS := "crates/zoubun-file-store/specs"
 TAIL_SPECS := "crates/zoubun-table-mast/specs"
+ZAIL_SPECS := "crates/zoubun-table-zail/specs"
 
 # Check the Quint specifications and replay their traces (needs `nix develop .#quint`)
 [group: 'test']
-test-quint: check-quint replay-quint
+test-spec: check-spec replay-spec
 
 # Type-check the specifications, run their fixed scenarios and sample traces (quint)
 [group: 'test']
-check-quint:
+check-spec:
     quint typecheck {{DIFF_SPECS}}/ring_test.qnt
     quint test {{DIFF_SPECS}}/ring_test.qnt --main ring_test
     quint test {{DIFF_SPECS}}/ring_test.qnt --main without_kept_orphans
@@ -146,10 +147,16 @@ check-quint:
     quint test {{TAIL_SPECS}}/live_tail_test.qnt --main live_tail_test
     quint test {{TAIL_SPECS}}/live_tail_test.qnt --main without_finality
     quint run {{TAIL_SPECS}}/live_tail_test.qnt --main live_tail_test --invariants contentIsCanonical readGoesOn forgottenIsFinal --seed 4 --max-samples 1000 --max-steps 40
+    quint typecheck {{ZAIL_SPECS}}/zail_test.qnt
+    quint test {{ZAIL_SPECS}}/zail_test.qnt --main zail_test --max-samples 100
+    quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_atomic_create --max-samples 100
+    quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_consistent_read --max-samples 100
+    quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_consistent_list --max-samples 100
+    quint run {{ZAIL_SPECS}}/zail_test.qnt --main zail_test --step weightedStep --invariants isChain sumsAgree isHighest --seed 30 --max-samples 1000 --max-steps 50
 
 # Replay traces of the specifications on the crates (profile: quint)
 [group: 'test']
-replay-quint *EXTRA_FLAGS:
+replay-spec *EXTRA_FLAGS:
     cargo nextest run --profile quint {{EXTRA_FLAGS}} --workspace --all-features
 
 

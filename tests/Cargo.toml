@@ -15,3 +15,4 @@ zoubun-diff = { path = "../crates/zoubun-diff" }
 zoubun-file-store = { path = "../crates/zoubun-file-store" }
 zoubun-file-store-testing = { path = "../crates/zoubun-file-store-testing" }
 zoubun-schema = { path = "../crates/zoubun-schema" }
+zoubun-table-zail = { path = "../crates/zoubun-table-zail" }

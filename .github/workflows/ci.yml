@@ -188,7 +188,7 @@ jobs:
       - name: E2E tests
         run: nix develop .#e2e -c just test-e2e --verbose --no-tests=pass
 
-  test-quint:
+  test-spec:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -203,7 +203,7 @@ jobs:
         run: nix develop .#quint -c just toolchain
 
       - name: Specifications and trace replays
-        run: nix develop .#quint -c just test-quint
+        run: nix develop .#quint -c just test-spec
 
   ## Dependencies
   unused-deps:

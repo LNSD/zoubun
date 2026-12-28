@@ -2868,6 +2868,7 @@ dependencies = [
  "zoubun-file-store",
  "zoubun-file-store-testing",
  "zoubun-schema",
+ "zoubun-table-zail",
 ]
 
 [[package]]
@@ -3550,8 +3551,10 @@ dependencies = [
  "object_store",
  "parquet",
  "proptest",
+ "quint-connect",
  "serde",
  "serde_json",
+ "stateright",
  "thiserror",
  "tokio",
  "zoubun-file-store",

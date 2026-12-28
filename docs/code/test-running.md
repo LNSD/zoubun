@@ -34,11 +34,11 @@ A failing simulation prints `replay it with SIM_SEED=<seed>`. Add `<test name>` 
 
 ## Quint
 
-Run these in the Nix shell that has the `quint` program and its Java: `nix develop .#quint`. CI runs `just test-quint`, which has all but the exhaustive ones.
+Run these in the Nix shell that has the `quint` program and its Java: `nix develop .#quint`. CI runs `just test-spec`, which has all but the exhaustive ones.
 
 | Check | Command |
 |---|---|
-| All that CI runs | `just test-quint` |
+| All that CI runs | `just test-spec` |
 | Types | `quint typecheck crates/<crate>/specs/<system>.qnt` |
 | Fixed scenarios | `quint test crates/<crate>/specs/<system>_test.qnt` |
 | Sampled traces | `quint run crates/<crate>/specs/<system>.qnt --main <instance> --invariants <names> --seed <seed> --max-samples 10000` |

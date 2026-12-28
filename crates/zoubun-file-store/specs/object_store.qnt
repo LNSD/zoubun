@@ -4,9 +4,10 @@
 /// listing under a group's segment from an offset, and the delete. Each outcome an operation can
 /// have is an action of its own.
 ///
-/// **Leaves out** what the crate never calls, such as an overwriting put, a copy and a multipart
-/// upload. Also the listing of groups, objects that something else wrote, and how a key is spelled:
-/// Rust alone holds and checks those.
+/// **Leaves out** what the crate never calls, such as an overwriting put and a copy. Also the write
+/// of a file in parts: the model check of the writer, `src/tests/check_writer.rs`, holds it, and the
+/// simulation of ZAIL reaches its faults. Also the listing of groups, objects that something else
+/// wrote, and how a key is spelled: Rust alone holds and checks those.
 ///
 /// What the store promises is stated here and nowhere else, as the three constants below. A
 /// specification built on the store imports this module and writes no store of its own.

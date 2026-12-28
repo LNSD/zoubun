@@ -4,3 +4,10 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 publish = false
+
+[dev-dependencies]
+bytes = "1.12"
+futures = "0.3"
+rand = { version = "0.10", default-features = false, features = ["chacha"] }
+zoubun-file-store = { path = "../crates/zoubun-file-store" }
+zoubun-file-store-testing = { path = "../crates/zoubun-file-store-testing" }

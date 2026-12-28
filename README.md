@@ -26,7 +26,7 @@ a shell. [just](https://just.systems/) runs every task in it; `just` alone lists
 |---|---|
 | `nix develop` | Formatting, checks, unit and integration tests, documents, commits |
 | `nix develop .#e2e` | `just test` and `just test-e2e`: adds Anvil, for the end-to-end tests |
-| `nix develop .#quint` | Specifications in `.quint/`: adds [Quint](https://quint-lang.org/) |
+| `nix develop .#quint` | Specifications in `crates/<crate>/specs/`: adds [Quint](https://quint-lang.org/) |
 
 - **One command:** `nix develop -c just check` runs a recipe without entering the shell.
 - **direnv (optional):** run `direnv allow` once, and [direnv](https://direnv.net/) loads the default shell from

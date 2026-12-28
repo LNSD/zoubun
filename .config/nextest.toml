@@ -1,13 +1,17 @@
 ## Nextest configuration
 # See docs/code/test-organization.md for test organization and filtering details.
 
+# Everything, without the trace replays: they need `quint`, which only the `quint` shell has
+[profile.default]
+default-filter = 'not binary(/^quint-/)'
+
 # Unit tests: #[cfg(test)] tests in lib and bin targets (excluding it_* modules)
 [profile.unit]
 default-filter = '(kind(lib) + kind(bin)) - test(/::it_/) - package(tests)'
 
 # Integration tests: <crate>/tests/ directories and it_* modules in lib/bin sources
 [profile.integration]
-default-filter = '(kind(test) + test(/::it_/)) - package(tests)'
+default-filter = '(kind(test) + test(/::it_/)) - package(tests) - binary(/^quint-/)'
 
 # E2E tests: top-level tests/ package
 [profile.e2e]
@@ -18,7 +22,5 @@ default-filter = 'package(tests)'
 default-filter = 'package(tests) & test(/^simulation::/)'
 
 # Trace replays of Quint specifications: <crate>/tests/quint-*.rs. They need `quint` on PATH.
-# nextest rejects a binary filter that matches nothing, so enable this profile with the first replay,
-# and append ` - binary(/^quint-/)` to the integration filter above.
-# [profile.quint]
-# default-filter = 'binary(/^quint-/)'
+[profile.quint]
+default-filter = 'binary(/^quint-/)'

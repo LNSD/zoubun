@@ -23,6 +23,8 @@ The core's state, events and actions are plain data that is `Clone`, `Eq`, `Hash
 
 **An operation whose result is unknown is never repeated blindly.** It may have succeeded. The core first learns what happened, unless the operation is idempotent.
 
+**A write at a seam has three outcomes, and its type names each:** applied, not applied and unknown. A timeout is unknown.
+
 ## Examples
 
 1. **Decide in the core, act in the shell**
@@ -51,6 +53,25 @@ fn step(state: State, event: Event) -> (State, Vec<Action>) {
 }
 ```
 
+2. **Give the unknown outcome a variant**
+A claim of a name times out, but the store applied it.
+
+```rust
+// ❌ Bad — a timeout reads as "not applied". The caller tried again, met its own first claim, and
+// took it for another writer's.
+async fn claim(&self, name: &Name) -> Result<(), ClaimFailed>;
+```
+
+```rust
+// ✅ Good — the caller cannot handle the error without meeting the case
+enum ClaimError {
+    /// Not applied: the name was taken
+    Taken,
+    /// Applied, or not, or applied later: read the name before the next claim
+    Unknown(StoreError),
+}
+```
+
 ## Why It Matters
 
 A bug in such a protocol needs a rare order of events, and no hand-written test tries that order. A checker does, but only on code it can call without a runtime. A model written apart from the code would be checked in its place, and the two would drift.
@@ -67,6 +88,7 @@ A single-threaded data structure has no order of events to explore, so it needs 
 - [ ] State, events and actions are `Clone`, `Eq`, `Hash` and `Debug`, with ordered collections only
 - [ ] The invariants are predicates in one module, and every check calls them
 - [ ] Faults are events, with no test-only branch in the core
+- [ ] The error type of each write at a seam tells "not applied" from "unknown"
 - [ ] An unknown result leads to a read, or the operation is idempotent
 
 ## References

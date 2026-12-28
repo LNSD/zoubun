@@ -15,7 +15,10 @@ thiserror = "2.0"
 uuid = { version = "1.30", default-features = false }
 
 [dev-dependencies]
+anyhow = "1.0"
 async-trait = "0.1"
 proptest = { version = "1.12", default-features = false, features = ["std"] }
+quint-connect = "0.1.2"
 serde_json = "1.0"
 tokio = { version = "1.55", features = ["macros", "rt"] }
+zoubun-file-store-testing = { path = "../zoubun-file-store-testing" }

@@ -40,6 +40,7 @@ fn next_state(&self, last: &World, happening: Happening) -> Option<World> {
 - **The world answers only what the core asked for.** It keeps the actions that `step` returned and offers an outcome for those alone. An outcome derived from the core's state would hide an action that the core forgot.
 - **Faults are events of the world:** a lost reply, a failed write, a crash with a restart. A pause needs no event, because the checker tries every order.
 - **A model of a seam is tied to the in-memory implementation** by a conformance test, which runs the same random operations on both and compares each result. A seam whose in-memory implementation is itself a pure value needs no second model.
+- **The crate that owns a seam owns its model.** A store has one model, in its own crate, and the check of each protocol on the store uses it. With a model per protocol, one lets a listing miss a new object and the other does not, and both pass their conformance tests, because neither test tries that case.
 
 ## Properties
 
@@ -66,7 +67,7 @@ A model check is an in-tree module named `check_<protocol>`. Small bounds, which
 
 - [ ] `next_state` calls the production core, and the model holds no protocol rule
 - [ ] Every fault the protocol must survive is an event of the world
-- [ ] Each separate model of a seam has a conformance test
+- [ ] Each separate model of a seam has a conformance test, and is in the crate that owns the seam
 - [ ] Invariants are the shared predicates, and each was seen to fail without its rule
 - [ ] There is a `sometimes` property for each outcome that matters
 - [ ] The world is bounded, not the search

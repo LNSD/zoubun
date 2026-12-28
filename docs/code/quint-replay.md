@@ -34,6 +34,23 @@ putExists(w) => {
 
 Every branch of the specification's `step` is a named action, because an anonymous one cannot be dispatched. Quint qualifies the variables of an instance module, so the compared struct renames its fields to `<instance>::<module>::<variable>`.
 
+## A Component With No Core
+
+A component that only translates calls to a seam has no `step` to drive. The driver calls its public API, and the specification has **one named action per permitted outcome** of each call it covers. The driver sets up the seam for that outcome, makes the call and fails when the component returned another one.
+
+```rust
+// ❌ Bad — the outcome comes from the trace, so the replay passes whatever the component does
+claimTaken(name) => self.outcome = Outcome::Taken,
+```
+
+```rust
+// ✅ Good — the action names the outcome that is expected, and the component gives the one that is compared
+claimTaken(name) => {
+    self.outcome = self.registry.claim(name);
+    ensure!(self.outcome == Outcome::Taken, "the claim should be refused");
+},
+```
+
 ## Traces
 
 - Sampled traces state their `seed`, `max_samples` and `max_steps` in the `#[quint_run]` attribute.
@@ -48,6 +65,7 @@ A replay is `crates/<crate>/tests/quint-<suite>.rs`, in the crate that holds the
 
 - [ ] The driver has no branch that decides a protocol outcome
 - [ ] The driver fails when the trace performs an action the core did not ask for
+- [ ] Without a core, each permitted outcome is a named action, and the driver compares it with what the component returned
 - [ ] Effects go through the in-memory seam, and the driver fails when the seam disagrees with the trace
 - [ ] The comparison covers every variable of the specification
 - [ ] Sampled traces state their seed, samples and steps

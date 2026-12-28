@@ -34,7 +34,7 @@ A failing simulation prints `replay it with SIM_SEED=<seed>`. Add `<test name>` 
 
 ## Quint
 
-These need the `quint` program, which `just install-quint` installs, and `quint verify` needs Java 21 or later. CI does not run them.
+Run these in the Nix shell that has the `quint` program and its Java: `nix develop .#quint`. CI does not run them.
 
 | Check | Command |
 |---|---|
@@ -48,7 +48,7 @@ These need the `quint` program, which `just install-quint` installs, and `quint 
 - `quint run` ends with how many traces reached each observation. Zero means the check says nothing about that action. With `--seed`, it runs a single trace unless `--max-samples` is given.
 - `--backend tlc` prints the number of distinct states. It ends only if the instance is finite.
 - A replay that fails prints `Specification and implementation states diverge`. `QUINT_VERBOSE=1` adds the steps and the difference. The seed to repeat is the one in the test's attribute.
-- A replay that fails with only `Quint returned non-zero code` did not run. Compare `quint --version` with the version `just install-quint` installs, because an older one cannot parse the specification.
+- A replay that fails with only `Quint returned non-zero code` did not run. Check that `quint` comes from the `quint` shell, because an older one cannot parse the specification.
 
 ## Benchmarks
 

@@ -18,8 +18,33 @@ This repository is a bootstrap. It holds the workspace, the tooling and the rule
 
 ## Development
 
-[just](https://just.systems/) runs every task; `just` alone lists them. Formatting needs a nightly toolchain,
-tests need [cargo-nextest](https://nexte.st/), and `just check-docs` needs [uv](https://docs.astral.sh/uv/).
+The Rust toolchain and every project tool come from the Nix flake in `flake.nix`, locally and in CI. Install Git
+and [Nix](https://nixos.org/download) with [flakes enabled](https://wiki.nixos.org/wiki/Flakes#Setup), then enter
+a shell. [just](https://just.systems/) runs every task in it; `just` alone lists them.
+
+| Shell | For |
+|---|---|
+| `nix develop` | Formatting, checks, unit and integration tests, documents, commits |
+| `nix develop .#e2e` | `just test` and `just test-e2e`: adds Anvil, for the end-to-end tests |
+| `nix develop .#quint` | Specifications in `.quint/`: adds [Quint](https://quint-lang.org/) |
+
+- **One command:** `nix develop -c just check` runs a recipe without entering the shell.
+- **direnv (optional):** run `direnv allow` once, and [direnv](https://direnv.net/) loads the default shell from
+  `.envrc` whenever you enter the directory.
+- **Git hooks:** run `just install-git-hooks` in the shell. The hooks use its tools, so commit and push from the
+  shell too.
+- **Platforms:** Linux on x86_64 and aarch64, and macOS on Apple silicon. Intel macOS is not supported, because
+  nixpkgs dropped it. CI runs on x86_64 Linux only.
+
+To update a pinned tool:
+
+| Pin | How to move it |
+|---|---|
+| Rust compiler | Edit `channel` in `rust-toolchain.toml`. If Nix answers `Stable X is not available`, run `nix flake update rust-overlay` |
+| Nightly rustfmt | Edit the `rustfmtNightly` date in `flake.nix`, run `just fmt` in a new shell, and commit both together |
+| Quint | Edit the versions and hashes in `nix/quint.nix` |
+| Lorecraft | Edit `LORECRAFT_VERSION` in the `justfile` |
+| Everything else | `nix flake update`, which Renovate also runs twice a month. Read the comment on `nixpkgs` in `flake.nix` first |
 
 - [AGENTS.md](AGENTS.md) describes the development workflow.
 - [docs/](docs/) holds the code rules and the format specifications [Lorecraft](https://github.com/LNSD/lorecraft)

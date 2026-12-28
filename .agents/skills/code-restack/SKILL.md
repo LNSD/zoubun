@@ -1,8 +1,8 @@
 ---
 name: code-restack
 description: Rebase a stack of pushed part branches onto a new base, run the gates on each, check that every commit is signed, and push them with a lease. Use when the base of a stack moved (a part below merged, or main advanced) and the branches above must follow. Not for applying a Writer's patch files or squashing a part (see /code-integrate), or for syncing open pull requests.
-compatibility: Requires python3, git with commit signing configured, and just with the repository's gate recipes. Imports gitflow.py from the code-integrate skill, so that skill must sit next to this one. Pushing needs a remote named origin.
-allowed-tools: Bash(python3 .agents/skills/code-restack/scripts/restack.py *) Bash(python3 */.agents/skills/code-restack/scripts/restack.py *)
+compatibility: Requires python3, git with commit signing configured, and Nix for the repository's `e2e` shell, because the `test` gate runs every tier and needs Anvil. Imports gitflow.py from the code-integrate skill, so that skill must sit next to this one. Pushing needs a remote named origin.
+allowed-tools: Bash(nix develop .#e2e -c python3 .agents/skills/code-restack/scripts/restack.py *) Bash(nix develop *#e2e -c python3 */.agents/skills/code-restack/scripts/restack.py *)
 ---
 
 # Code Restack
@@ -24,7 +24,7 @@ Run on a clean working tree. `--repo` names the repository and defaults to the c
 needs no `cd`.
 
 ```bash
-python3 <repo>/.agents/skills/code-restack/scripts/restack.py --repo <repo> --onto origin/main --from <old-base> lnsd/<slug>-1 lnsd/<slug>-2 ...
+nix develop <repo>#e2e -c python3 <repo>/.agents/skills/code-restack/scripts/restack.py --repo <repo> --onto origin/main --from <old-base> lnsd/<slug>-1 lnsd/<slug>-2 ...
 ```
 
 | Argument | Meaning |

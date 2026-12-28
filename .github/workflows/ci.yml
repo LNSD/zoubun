@@ -13,6 +13,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
 
 env:
+  CARGO_BUILD_WARNINGS: deny
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: full
 
@@ -59,15 +60,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
-        with:
-          toolchain: nightly # Required for unstable features (see `rustfmt.toml` for details)
-          components: rustfmt
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - name: Show the toolchain
+        run: nix develop -c just toolchain
 
       - name: Check formatting
-        run: just fmt-check
+        run: nix develop -c just fmt-check
 
   lint:
     name: lint (${{ matrix.profile }})
@@ -86,15 +85,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - name: Show the toolchain
+        run: nix develop -c just toolchain
 
       - name: Cargo check
-        run: just check --all-features ${{ matrix.extra-flags }}
+        run: nix develop -c just check --all-features ${{ matrix.extra-flags }}
 
       - name: Run clippy
-        run: just clippy --all-features ${{ matrix.extra-flags }}
+        run: nix develop -c just clippy --all-features ${{ matrix.extra-flags }}
 
   # The check that branch protection requires for `lint`. A skipped matrix reports one check named
   # after the raw expression, so requiring `lint (debug)` would block documentation-only changes.
@@ -126,18 +126,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install cargo-nextest
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: cargo-nextest
-          version: ^0.9
+      - name: Show the toolchain
+        run: nix develop -c just toolchain
 
       - name: Unit tests
-        run: just test-unit --verbose --no-tests=pass
+        run: nix develop -c just test-unit --verbose --no-tests=pass
 
   test-it:
     # Run on push to main, and on PRs only if they're not from a fork
@@ -150,18 +145,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install cargo-nextest
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: cargo-nextest
-          version: ^0.9
+      - name: Show the toolchain
+        run: nix develop -c just toolchain
 
       - name: Integration tests
-        run: just test-it --verbose --no-tests=pass
+        run: nix develop -c just test-it --verbose --no-tests=pass
 
   test-e2e:
     # Run on push to main, and on PRs only if they're not from a fork
@@ -174,21 +164,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install Foundry
-        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
-
-      - name: Install cargo-nextest
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: cargo-nextest
-          version: ^0.9
+      - name: Show the toolchain
+        run: nix develop .#e2e -c just toolchain
 
       - name: E2E tests
-        run: just test-e2e --verbose --no-tests=pass
+        run: nix develop .#e2e -c just test-e2e --verbose --no-tests=pass
 
   ## Dependencies
   unused-deps:
@@ -199,17 +181,13 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install cargo-machete
-        uses: baptiste0928/cargo-install@8195d4f734a149db85385bb4102b42efcd373759 # v3.5.0
-        with:
-          crate: cargo-machete
+      - name: Show the toolchain
+        run: nix develop -c just toolchain
 
       - name: Check for unused dependencies
-        run: just check-unused-deps
+        run: nix develop -c just check-unused-deps
 
   ## Documents and skills
   docs:
@@ -218,12 +196,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Check documents and skills
-        run: just check-docs
+        run: nix develop -c just check-docs
 
   ## Commits
   # Only a pull request's own commits: the squash merge rewrites the message that lands on main,
@@ -238,12 +214,7 @@ jobs:
           # The base commit must be present for the range to resolve.
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
-
-      - name: Install gitlint
-        run: just install-gitlint
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
 
       - name: Check commit messages
-        run: just check-commit-msg "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+        run: nix develop -c just check-commit-msg "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"

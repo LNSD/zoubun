@@ -24,8 +24,13 @@
     'cargo',
     'dockerfile',
     'github-actions',
+    'nix',
     'custom.regex',
   ],
+  nix: {
+    // Off by default in Renovate. `lockFileMaintenance` above refreshes `flake.lock`.
+    enabled: true,
+  },
   ignoreDeps: [
     // Ignore serde_yaml because it is marked as deprecated. No new releases will be made.
     'serde_yaml',

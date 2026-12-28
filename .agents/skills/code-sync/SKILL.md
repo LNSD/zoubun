@@ -1,8 +1,8 @@
 ---
 name: code-sync
 description: Classify open pull requests as up to date, behind, conflicting or base moved, and bring the ones that are behind main up to date with a signed rebase, the gates and a leased push, marking each PR draft meanwhile. Use when main advanced and open PRs may need a rebase, or before merging one. Not for restacking a stack of parts (see /code-restack), for applying a Writer's patches (see /code-integrate), or for creating or editing PRs.
-compatibility: Requires python3, git with commit signing configured, gh authenticated for the repository, and just with the repository's gate recipes. Imports gitflow.py from the code-integrate skill, so that skill must sit next to this one. Pushing needs a remote named origin.
-allowed-tools: Bash(python3 .agents/skills/code-sync/scripts/sync.py *) Bash(python3 */.agents/skills/code-sync/scripts/sync.py *)
+compatibility: Requires python3, git with commit signing configured, gh authenticated for the repository, and Nix for the repository's `e2e` shell, because the `test` gate runs every tier and needs Anvil. Imports gitflow.py from the code-integrate skill, so that skill must sit next to this one. Pushing needs a remote named origin.
+allowed-tools: Bash(nix develop .#e2e -c python3 .agents/skills/code-sync/scripts/sync.py *) Bash(nix develop *#e2e -c python3 */.agents/skills/code-sync/scripts/sync.py *)
 ---
 
 # Code Sync
@@ -26,7 +26,7 @@ Run on a clean working tree. `--repo` names the repository and defaults to the c
 needs no `cd`.
 
 ```bash
-python3 <repo>/.agents/skills/code-sync/scripts/sync.py --repo <repo> [--apply] <pr> [<pr> ...]
+nix develop <repo>#e2e -c python3 <repo>/.agents/skills/code-sync/scripts/sync.py --repo <repo> [--apply] <pr> [<pr> ...]
 ```
 
 | Argument | Meaning |

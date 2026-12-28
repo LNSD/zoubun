@@ -1,0 +1,14 @@
+[package]
+name = "zoubun-schema"
+description = "Shared Rust and Arrow types: the weight of a row change, and the identities of a blockchain"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arrow-array = "60.3"
+arrow-schema = "60.3"
+thiserror = "2.0"
+# Pinned to a commit: 0.8.0, the newest release, has no support for Arrow 60
+typed-arrow = { git = "https://github.com/tonbo-io/typed-arrow", rev = "5c5e57c1ca405472f96010dd8aa1a2a14dfe2e4d", default-features = false, features = ["arrow-60", "derive", "views"] }

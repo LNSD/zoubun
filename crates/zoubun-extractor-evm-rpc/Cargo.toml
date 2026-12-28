@@ -1,0 +1,14 @@
+[package]
+name = "zoubun-extractor-evm-rpc"
+description = "Blocks, transactions and logs of an EVM chain as rows of Arrow batches"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arrow-array = "60.3"
+arrow-schema = "60.3"
+ruint = { version = "1.21", default-features = false }
+thiserror = "2.0"
+zoubun-schema = { path = "../zoubun-schema" }

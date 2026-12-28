@@ -5,3 +5,17 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+bytes = "1.12"
+datafusion = { version = "56.1", default-features = false, features = ["parquet"] }
+futures = "0.3"
+zoubun-file-store = { path = "../zoubun-file-store" }
+zoubun-schema = { path = "../zoubun-schema" }
+zoubun-table-zail = { path = "../zoubun-table-zail" }
+
+[dev-dependencies]
+datafusion = { version = "56.1", default-features = false, features = ["sql"] }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+tokio = { version = "1.55", features = ["macros", "rt-multi-thread"] }

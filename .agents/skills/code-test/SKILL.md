@@ -1,7 +1,7 @@
 ---
 name: code-test
 description: Run targeted tests after format/check/clippy are green. Defaults to per-crate unit tests; escalates tier (integration/e2e) or scope (workspace) only on explicit signals. The e2e tier spawns Anvil and runs in the `e2e` Nix shell, which provides it.
-allowed-tools: Bash(just test:*) Bash(just test-unit:*) Bash(just test-it:*) Bash(just test-e2e:*) Bash(cargo nextest run:*) Bash(cargo nextest list:*) Bash(nix develop .#e2e -c just test:*) Bash(nix develop -c just test-unit:*) Bash(nix develop -c just test-it:*) Bash(nix develop .#e2e -c just test-e2e:*) Bash(nix develop -c cargo nextest run:*) Bash(nix develop -c cargo nextest list:*)
+allowed-tools: Bash(just test:*) Bash(just test-unit:*) Bash(just test-it:*) Bash(just test-e2e:*) Bash(just test-doc:*) Bash(cargo nextest run:*) Bash(cargo nextest list:*) Bash(nix develop .#e2e -c just test:*) Bash(nix develop -c just test-unit:*) Bash(nix develop -c just test-it:*) Bash(nix develop -c just test-doc:*) Bash(nix develop .#e2e -c just test-e2e:*) Bash(nix develop -c cargo nextest run:*) Bash(nix develop -c cargo nextest list:*)
 ---
 
 # Code Testing Skill
@@ -42,6 +42,7 @@ If none fire, the change is internal — per-crate unit is enough.
 | `just test-unit`                              | All unit tests (workspace, `unit` profile). No external deps.                     |
 | `just test-it [-p <crate>]`          | `<crate>/tests/` targets and in-tree `it_*` modules (`integration` profile).      |
 | `just test-e2e`                               | Top-level `tests` package (`e2e` profile). Spawns Anvil; needs the `e2e` shell. |
+| `just test-doc`                               | Doctests, which nextest does not run. Run it when a change touches a doctest or an API one names. |
 | See `docs/code/test-running.md`               | Model tests, model checks, simulations, Quint checks and benchmarks.             |
 | `just test`                                   | Full workspace, all tiers; needs the `e2e` shell. Slowest; reserve for pre-PR sweeps.                    |
 
@@ -62,14 +63,14 @@ Tier boundaries are declared in `.config/nextest.toml`; the tiers themselves are
 - Running tests before `/code-check` is green.
 - Using `just test-unit` (workspace) when the change is internal to a single crate — use per-crate unit.
 - Reporting the e2e tier as passing when it ran without `anvil`.
-- Using `cargo test` — always `cargo nextest run` or a justfile wrapper.
+- Using `cargo test` — always `cargo nextest run` or a justfile wrapper. For doctests that wrapper is `just test-doc`.
 - Filtering on an `it_*` name under the `unit` profile — the profile excludes it, so nothing runs.
 - Skipping tests on a behavior change (docs/comments-only is the only acceptable skip).
 
 ## Pre-approved commands
 
 Runnable without user permission, directly or through `nix develop -c`: `cargo nextest run --profile unit -p <crate>`, `just test-unit`,
-`just test-it`.
+`just test-it`, `just test-doc`.
 
 ## Debugging logs
 

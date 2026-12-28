@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/zoubun",
+  "crates/zoubun-file-store",
   "tests",
 ]
 resolver = "3"

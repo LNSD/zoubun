@@ -188,6 +188,23 @@ jobs:
       - name: E2E tests
         run: nix develop .#e2e -c just test-e2e --verbose --no-tests=pass
 
+  test-quint:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    # Longer than the other jobs: no binary cache has the `quint` program, so Nix builds it.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+
+      - name: Show the toolchain
+        run: nix develop .#quint -c just toolchain
+
+      - name: Specifications and trace replays
+        run: nix develop .#quint -c just test-quint
+
   ## Dependencies
   unused-deps:
     needs: changes

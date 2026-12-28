@@ -17,6 +17,33 @@ A simulation runs a real query in one process, and **one seed decides everything
 
 A seed names a run of one version of the code. A change that adds or removes a task shifts every later choice, so an old seed may no longer reach its bug. Keep the schedule that matters as a fixed case as well.
 
+## Faults of a Storage Seam
+
+The backend under the seam takes its faults from the seed. A write can fail before it is applied, be applied with its reply lost, or be **applied late**: the caller has its error, and the write takes effect afterwards.
+
+Without the late effect, a run never has this order: a writer times out, reads the name, finds nothing and gives up, and then its write appears.
+
+```rust
+// ❌ Bad — whatever the caller reads after the error stays true
+Fate::Timeout => Err(timeout()),
+```
+
+```rust
+// ✅ Good — the write stays in flight, and the seed decides when it lands
+Fate::Late => {
+    self.in_flight.push(write);
+    Err(timeout())
+}
+```
+
+## An Oracle Under Unknown Outcomes
+
+While a write is in flight, more than one result is right. The oracle is then **permitted, and exact at quiescence**: during the run each result is one that some allowed order of the writes gives, and when nothing is in flight the state is the model's, exactly.
+
+A create times out, and a read finds nothing. Both "absent" and "present" are permitted for the next read. After the create lands, only "present" is.
+
+An oracle that demands one result during the run fails on correct code. It is then loosened until it passes, and checks nothing.
+
 ## How the Seed Decides the Order
 
 The runtime is a single-threaded tokio runtime with paused time. On its own it always runs tasks in the same order. DataFusion passes every task it spawns through a process-wide hook, `JoinSetTracer`, and the harness uses it to make a task give up its turn when the seed says so. That can produce any order of the runnable tasks.
@@ -53,6 +80,8 @@ The harness and the simulations live in the top-level `tests/` package: the harn
 ## Checklist
 
 - [ ] Time, tasks, randomness, faults and the chain all come from the seed
+- [ ] The faults of a storage seam include a write that is applied after its caller got an error
+- [ ] The oracle allows only permitted results during the run, and is exact when nothing is in flight
 - [ ] The simulation writes nothing to disk
 - [ ] The oracle is stated in the test's doc comment and checked on every seed
 - [ ] The same seed was run twice and gave the same events

@@ -34,15 +34,16 @@ A failing simulation prints `replay it with SIM_SEED=<seed>`. Add `<test name>` 
 
 ## Quint
 
-Run these in the Nix shell that has the `quint` program and its Java: `nix develop .#quint`. CI does not run them.
+Run these in the Nix shell that has the `quint` program and its Java: `nix develop .#quint`. CI runs `just test-quint`, which has all but the exhaustive ones.
 
 | Check | Command |
 |---|---|
-| Types | `quint typecheck .quint/specs/<system>/<system>.qnt` |
-| Fixed scenarios | `quint test .quint/specs/<system>/<system>_test.qnt` |
-| Sampled traces | `quint run .quint/specs/<system>/<system>.qnt --main <instance> --invariants <names> --seed <seed> --max-samples 10000` |
-| Every state of an instance | `quint verify .quint/specs/<system>/<system>.qnt --main <instance> --invariants <names> --backend tlc` |
-| Every trace up to a length | `quint verify .quint/specs/<system>/<system>.qnt --main <instance> --invariants <names> --max-steps 10` |
+| All that CI runs | `just test-quint` |
+| Types | `quint typecheck crates/<crate>/specs/<system>.qnt` |
+| Fixed scenarios | `quint test crates/<crate>/specs/<system>_test.qnt` |
+| Sampled traces | `quint run crates/<crate>/specs/<system>.qnt --main <instance> --invariants <names> --seed <seed> --max-samples 10000` |
+| Every state of an instance | `quint verify crates/<crate>/specs/<system>.qnt --main <instance> --invariants <names> --backend tlc` |
+| Every trace up to a length | `quint verify crates/<crate>/specs/<system>.qnt --main <instance> --invariants <names> --max-steps 10` |
 | Replay on the Rust core | `cargo nextest run --profile quint -p <crate> --success-output immediate` |
 
 - `quint run` ends with how many traces reached each observation. Zero means the check says nothing about that action. With `--seed`, it runs a single trace unless `--max-samples` is given.

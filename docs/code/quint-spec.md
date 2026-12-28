@@ -1,6 +1,6 @@
 ---
 name: "quint-spec"
-description: "Quint specifications: three layers, guarded actions, variants, state per actor, observations, language limits, what a result shows. Load when creating or editing a .qnt file, or reporting a Quint check"
+description: "Quint specifications: what they state and where they live, three layers, guarded actions, variants, state per actor, observations, language limits, what a result shows. Load when creating or editing a .qnt file, or reporting a Quint check"
 type: "core"
 scope: "global"
 ---
@@ -10,6 +10,21 @@ scope: "global"
 **MANDATORY for ALL `.qnt` files in the workspace**
 
 A Quint specification states a protocol at the level of its design: actors, messages, faults and invariants. The Rust core is the only implementation. Every protocol that owes a [model check](test-verification.md) also owes a specification, and [replayed traces](quint-replay.md) tie the two together.
+
+## What a Specification States
+
+**Only what depends on interleaving, faults and restarts**, and what an outside system promises. It is what Rust and its types cannot hold. A guarantee that one call can break on its own is a Rust predicate, checked on the crate by a test or a [simulation](test-simulation.md).
+
+```quint
+// ❌ Bad — an action per outcome of every call: a second model of the crate, which each change to
+// the crate must repeat, and which finds nothing that a test of the call does not
+action step = any { listOk, listEmpty, listFailed, sizeOk, sizeFailed, claimOk, claimTaken, claimLate }
+```
+
+```quint
+// ✅ Good — the claims race and land late, and one read observes them
+action step = any { claimOk, claimTaken, claimLate, landLate, restart, holderOk }
+```
 
 ## Three Layers
 
@@ -53,7 +68,7 @@ action putOk(w: int): bool = all {
 
 - An action has the name of the core's event, and an invariant the name and meaning of its Rust predicate, both in camel case.
 - The header says what the specification covers, what it leaves out, and which core it belongs to. The two change in the same change.
-- A specification lives at `.quint/specs/<system>/<system>.qnt`, Quint's own layout.
+- A specification lives at `crates/<crate>/specs/<system>.qnt`, in the crate whose behavior it states. A specification of another crate imports it by relative path, in the direction of the Cargo dependency. `.quint/` is for scratch output and is ignored.
 
 ## Say What Was Shown
 
@@ -73,6 +88,8 @@ action putOk(w: int): bool = all {
 
 ## Checklist
 
+- [ ] Every action and invariant depends on interleaving, a fault or a restart, or observes one that does
+- [ ] The file is in `crates/<crate>/specs/`
 - [ ] Every action is a guard and assignments, with its logic in a `pure def`
 - [ ] Choices are variants, and `init` fills every map
 - [ ] Every assumption is a `const` with a `run` that checks it

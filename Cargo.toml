@@ -2,6 +2,7 @@
 members = [
   "crates/zoubun",
   "crates/zoubun-file-store",
+  "crates/zoubun-file-store-testing",
   "tests",
 ]
 resolver = "3"

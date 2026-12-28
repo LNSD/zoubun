@@ -58,7 +58,7 @@
           default = mkShell [ ];
           # Anvil, for the end-to-end tests.
           e2e = mkShell [ pkgs.foundry ];
-          # Quint with its own Java, for the specifications in `.quint/`.
+          # Quint with its own Java, for the specifications in `crates/<crate>/specs/`.
           quint = mkShell [ (pkgs.callPackage ./nix/quint.nix { }) ];
         }
       );

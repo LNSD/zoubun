@@ -14,9 +14,8 @@
 /.agents/*
 !/.agents/skills
 
-# Quint: specifications are kept, the output of runs is not
-/.quint/*
-!/.quint/specs
+# Quint: the output of runs
+/.quint/
 _apalache-out/
 
 # Obsidian

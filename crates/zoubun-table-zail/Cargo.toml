@@ -1,0 +1,29 @@
+[package]
+name = "zoubun-table-zail"
+description = "Z-set Append-only Immutable Log: streaming changes kept as immutable files of weighted rows"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+arrow-array = "60.3"
+arrow-ipc = { version = "60.3", default-features = false }
+arrow-schema = "60.3"
+base64 = "0.23"
+bytes = "1.12"
+futures = "0.3"
+parquet = { version = "60.3", default-features = false, features = ["arrow", "async", "simdutf8", "zstd"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+zoubun-file-store = { path = "../zoubun-file-store" }
+zoubun-schema = { path = "../zoubun-schema" }
+
+[dev-dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+object_store = { version = "0.14", default-features = false }
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+tokio = { version = "1.55", features = ["macros", "rt"] }
+zoubun-file-store-testing = { path = "../zoubun-file-store-testing" }

@@ -64,6 +64,16 @@ impl<R> FakeChain<R> {
         self.blocks.retain(|block| block.id.number < from);
     }
 
+    /// Removes the block at `from` and every later one, even if they are final. If final ones go, the
+    /// newest block that is left is the newest final one.
+    ///
+    /// No chain that keeps its promise does this. It shows what a reader does when one breaks it.
+    pub fn truncate_final(&mut self, from: BlockNumber) {
+        self.blocks.retain(|block| block.id.number < from);
+        let last = self.blocks.last().map(|block| block.id.number);
+        self.finalized = self.finalized.min(last);
+    }
+
     /// Makes the block at `number` and every earlier one final.
     ///
     /// # Panics

@@ -17,7 +17,10 @@ use crate::tail::{
     BlockNumber,
     Event,
     Tail,
-    invariants::content_is_canonical,
+    invariants::{
+        content_is_canonical,
+        forgotten_is_final,
+    },
     model::FakeChain,
 };
 
@@ -32,7 +35,8 @@ struct World {
     without: Option<Rule>,
 }
 
-/// A rule of the protocol that the world can take away, to show that a property needs it.
+/// A rule of the protocol, or a promise of the chain, that the world can take away, to show that a
+/// property needs it.
 ///
 /// The code under check is never changed. The world hides from it the fact that the rule acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +45,8 @@ enum Rule {
     CompareBeforeForgetting,
     /// A block is delivered only on top of its parent.
     ParentIsDelivered,
+    /// The chain never replaces a final block. This one is the chain's to keep, not the tail's.
+    FinalBlocksStay,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -70,6 +76,18 @@ enum Happening {
 }
 
 impl State {
+    /// A chain without a block, and a tail that has read nothing.
+    fn new() -> Self {
+        Self {
+            chain: FakeChain::new(FIRST),
+            tail: Tail::new(FIRST),
+            last: None,
+            held: Vec::new(),
+            compared: Vec::new(),
+            overtaken: false,
+        }
+    }
+
     fn canonical(&self) -> Vec<BlockId> {
         self.chain.blocks().iter().map(|block| block.id).collect()
     }
@@ -129,6 +147,14 @@ impl State {
         self.last = Some(action);
     }
 
+    /// One whole poll, while the chain stands still.
+    fn poll(&mut self) {
+        self.step(Event::Poll);
+        while let Some(answer) = self.answer(None) {
+            self.step(answer);
+        }
+    }
+
     /// Forgets how the last poll ended, so that states that differ in nothing else are one.
     fn leave_the_boundary(&mut self) {
         if !self.is_polling() {
@@ -150,15 +176,22 @@ impl State {
         !content_is_canonical(&self.held, &self.compared, FIRST, delivery.next)
     }
 
+    /// Whether the tail can still withdraw every delivered block that the chain can replace.
+    fn forgot_only_final(&self) -> bool {
+        let forgotten = self.held.len() - self.tail.revisable();
+        forgotten_is_final(
+            &self.held[..forgotten],
+            &self.canonical(),
+            self.chain.finalized(),
+        )
+    }
+
     /// Whether polls alone bring the tail to the end of the chain, once the chain stands still.
     fn catches_up(&self) -> bool {
         let mut state = self.clone();
         // One poll per block, one that retracts, and one that finds nothing more.
         for _ in 0..self.chain.blocks().len() + 2 {
-            state.step(Event::Poll);
-            while let Some(answer) = state.answer(None) {
-                state.step(answer);
-            }
+            state.poll();
             match state.last {
                 Some(Action::Deliver(_)) => {}
                 Some(Action::Wait) => return state.held == state.canonical(),
@@ -174,14 +207,7 @@ impl Model for World {
     type Action = Happening;
 
     fn init_states(&self) -> Vec<State> {
-        vec![State {
-            chain: FakeChain::new(FIRST),
-            tail: Tail::new(FIRST),
-            last: None,
-            held: Vec::new(),
-            compared: Vec::new(),
-            overtaken: false,
-        }]
+        vec![State::new()]
     }
 
     fn actions(&self, state: &State, happenings: &mut Vec<Happening>) {
@@ -189,10 +215,14 @@ impl Model for World {
         if blocks.len() < self.height {
             happenings.extend((1..=self.labels).map(Happening::Mine));
         }
-        let revisable = blocks.iter().map(|block| block.id.number);
-        for number in revisable.filter(|number| Some(*number) > state.chain.finalized()) {
-            happenings.push(Happening::Truncate(number));
-            happenings.push(Happening::Finalize(number));
+        for number in blocks.iter().map(|block| block.id.number) {
+            let is_final = Some(number) <= state.chain.finalized();
+            if !is_final || self.without == Some(Rule::FinalBlocksStay) {
+                happenings.push(Happening::Truncate(number));
+            }
+            if !is_final {
+                happenings.push(Happening::Finalize(number));
+            }
         }
         happenings.push(Happening::Poll);
         if state.is_polling() {
@@ -206,6 +236,9 @@ impl Model for World {
         match happening {
             Happening::Mine(label) => {
                 next.chain.mine(label, ());
+            }
+            Happening::Truncate(from) if self.without == Some(Rule::FinalBlocksStay) => {
+                next.chain.truncate_final(from);
             }
             Happening::Truncate(from) => next.chain.truncate(from),
             Happening::Finalize(number) => next.chain.finalize(number),
@@ -221,6 +254,7 @@ impl Model for World {
             Property::always(GOES_ON, |_, state: &State| {
                 !matches!(state.last, Some(Action::End(_)))
             }),
+            Property::always(FORGETS_FINAL, |_, state: &State| state.forgot_only_final()),
             Property::always(CATCHES_UP, |world: &World, state: &State| {
                 world.without.is_some() || state.catches_up()
             }),
@@ -256,6 +290,7 @@ impl Model for World {
 
 const CANONICAL: &str = "what is held at a boundary is the content of the chain";
 const GOES_ON: &str = "a chain that keeps its final blocks never ends the read";
+const FORGETS_FINAL: &str = "every forgotten block is final and canonical";
 const CATCHES_UP: &str = "the tail reaches the end of a chain that stands still";
 
 #[test]
@@ -334,4 +369,140 @@ fn counterexample_without_parent_rule_for_content_is_found() {
 
     //* Then
     assert!(trace.is_some(), "the invariant should need the rule");
+}
+
+#[test]
+fn counterexample_without_finality_for_forgetting_is_found() {
+    //* Given
+    let rule = Rule::FinalBlocksStay;
+
+    //* When
+    let trace = counterexample(rule, FORGETS_FINAL);
+
+    //* Then
+    assert!(trace.is_some(), "the invariant should need the rule");
+}
+
+#[test]
+fn step_with_block_replaced_after_comparison_delivers_nothing() {
+    //* Given
+    let mut state = State::new();
+    let replaced = state.chain.mine(1, ());
+    state.poll();
+    state.step(Event::Poll);
+    for question in ["the finalized number", "the hash of the delivered block"] {
+        let answer = state.answer(None).expect(question);
+        state.step(answer);
+    }
+    state.chain.truncate(FIRST);
+    let replacement = state.chain.mine(2, ());
+    let successor = state.chain.mine(2, ());
+    state.chain.finalize(successor.number);
+    let answer = state.answer(None).expect("the next block");
+
+    //* When
+    state.step(answer);
+
+    //* Then
+    assert_eq!(state.last, Some(Action::Wait), "the block does not fit");
+    assert_eq!(state.held, [replaced], "nothing should be withdrawn yet");
+    state.poll();
+    assert_eq!(
+        state.held,
+        [replacement],
+        "the next poll should compare again"
+    );
+}
+
+/// A tail that has delivered and forgotten the only block, which was final, and a chain that then
+/// replaced it. Returns the forgotten block too.
+fn forgotten_block_replaced() -> (State, BlockId) {
+    let mut state = State::new();
+    let forgotten = state.chain.mine(1, ());
+    state.chain.finalize(FIRST);
+    state.poll();
+    state.poll();
+    assert_eq!(state.tail.revisable(), 0, "the block should be forgotten");
+    state.chain.truncate_final(FIRST);
+    state.chain.mine(2, ());
+    assert!(
+        !state.forgot_only_final(),
+        "the chain broke its promise, and nothing tells the tail yet"
+    );
+    (state, forgotten)
+}
+
+#[test]
+fn step_with_final_block_replaced_and_no_successor_keeps_waiting() {
+    //* Given
+    let (mut state, forgotten) = forgotten_block_replaced();
+    state.poll();
+    assert_eq!(state.last, Some(Action::Wait), "there is no block to read");
+
+    //* When
+    state.poll();
+
+    //* Then
+    assert_eq!(state.last, Some(Action::Wait), "there is still none");
+    assert_eq!(state.held, [forgotten], "the replaced block should stay");
+}
+
+#[test]
+fn step_with_later_successor_of_replaced_final_block_ends_the_read() {
+    //* Given
+    let (mut state, forgotten) = forgotten_block_replaced();
+    state.poll();
+    let successor = state.chain.mine(2, ());
+
+    //* When
+    state.poll();
+
+    //* Then
+    assert!(
+        matches!(
+            state.last,
+            Some(Action::End(gap)) if gap.settled == forgotten && gap.position == successor.number
+        ),
+        "the read should end at the successor: {:?}",
+        state.last
+    );
+    assert_eq!(
+        state.held,
+        [forgotten],
+        "nothing should be delivered on top"
+    );
+}
+
+/// Records what the tail does today, which is not what [`crate::tail`] promises: a boundary that the
+/// tail cannot establish should end the read. It takes a chain that has replaced a final block.
+#[test]
+fn step_with_shorter_chain_after_final_block_replaced_delivers_false_boundary() {
+    //* Given
+    let mut state = State::new();
+    let forgotten = state.chain.mine(1, ());
+    state.chain.finalize(FIRST);
+    let revisable = state.chain.mine(1, ());
+    state.poll();
+    state.poll();
+    assert_eq!(state.held, [forgotten, revisable], "both are delivered");
+    state.chain.truncate_final(FIRST);
+    state.chain.mine(2, ());
+
+    //* When
+    state.poll();
+
+    //* Then
+    assert!(
+        matches!(
+            &state.last,
+            Some(Action::Deliver(delivery))
+                if delivery.appended.is_none() && delivery.next == revisable.number
+        ),
+        "only the second block should be withdrawn: {:?}",
+        state.last
+    );
+    assert_eq!(state.held, [forgotten], "the replaced block should stay");
+    assert!(state.is_wrong(), "the boundary is not true of the chain");
+    state.poll();
+    assert_eq!(state.last, Some(Action::Wait), "the read should go on");
 }

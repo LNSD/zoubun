@@ -1,7 +1,7 @@
 //! What must hold of every read, however the chain changes under it.
 //!
-//! Written once, over plain values: the model check, the tests and the replay of the specification
-//! judge a read with the same predicate.
+//! Written once, over plain values: the model check and the tests judge a read with the same
+//! predicates.
 
 use super::chain::{
     BlockId,
@@ -23,4 +23,18 @@ pub fn content_is_canonical(
         .iter()
         .filter(|block| positions.contains(&block.number.get()));
     held.iter().eq(content) && held.len() as u64 == boundary.get() - from.get()
+}
+
+/// Every block that a read has forgotten is final and canonical, so none has to be withdrawn.
+///
+/// `forgotten` is what was delivered and is no longer kept for a retraction, `canonical` the chain,
+/// and `finalized` the number of its newest final block.
+pub fn forgotten_is_final(
+    forgotten: &[BlockId],
+    canonical: &[BlockId],
+    finalized: Option<BlockNumber>,
+) -> bool {
+    forgotten
+        .iter()
+        .all(|block| Some(block.number) <= finalized && canonical.contains(block))
 }

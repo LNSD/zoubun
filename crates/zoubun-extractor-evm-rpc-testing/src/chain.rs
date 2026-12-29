@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use arrow_array::RecordBatch;
 use rand::{
     RngExt as _,
     SeedableRng as _,
@@ -13,18 +14,15 @@ use rand::{
 use ruint::aliases::U256;
 use zoubun_extractor_evm_rpc::{
     Link,
-    Table,
+    RowKind,
+    TableConfig,
+    nested::{
+        AccessListItem,
+        Authorization,
+    },
     numeric::{
         Quantity,
         Uint256,
-    },
-    records::{
-        AccessListItem,
-        Authorization,
-        Block,
-        Log,
-        Transaction,
-        to_batch,
     },
 };
 use zoubun_schema::{
@@ -37,7 +35,16 @@ use zoubun_schema::{
     typed_arrow::List,
 };
 
-use crate::zset::ZSet;
+use crate::{
+    records::{
+        Block,
+        Log,
+        Transaction,
+        to_batch,
+    },
+    tables::project,
+    zset::ZSet,
+};
 
 /// The rows of one block.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,6 +61,15 @@ impl BlockRows {
             number: self.header.block_num,
             hash: self.header.hash,
             parent_hash: self.header.parent_hash,
+        }
+    }
+
+    /// The rows of one kind, with every column.
+    pub fn batch(&self, rows: RowKind) -> RecordBatch {
+        match rows {
+            RowKind::Block => to_batch(vec![self.header.clone()]),
+            RowKind::Transaction => to_batch(self.transactions.clone()),
+            RowKind::Log => to_batch(self.logs.clone()),
         }
     }
 }
@@ -158,7 +174,7 @@ impl Chain {
     }
 
     /// The rows of `table` from block `start` to the head.
-    pub fn content(&self, table: Table, start: u64) -> ZSet {
+    pub fn content(&self, table: &TableConfig, start: u64) -> ZSet {
         let head = self
             .view
             .canonical
@@ -173,7 +189,12 @@ impl Chain {
     /// # Panics
     ///
     /// When there never was such a block.
-    pub fn content_up_to(&self, table: Table, read: impl Fn(u64) -> bool, last: &Link) -> ZSet {
+    pub fn content_up_to(
+        &self,
+        table: &TableConfig,
+        read: impl Fn(u64) -> bool,
+        last: &Link,
+    ) -> ZSet {
         let mut content = ZSet::default();
         let mut next = self.every.get(&last.hash);
         assert!(next.is_some(), "{last:?} should be a block of the chain");
@@ -182,11 +203,7 @@ impl Chain {
             if !read(block.header.block_num.get()) {
                 continue;
             }
-            content.insert(&match table {
-                Table::Blocks => to_batch(vec![block.header.clone()]),
-                Table::Transactions => to_batch(block.transactions.clone()),
-                Table::Logs => to_batch(block.logs.clone()),
-            });
+            content.insert(&project(&block.batch(table.kind), table));
         }
         content
     }
@@ -290,11 +307,13 @@ fn transaction(rng: &mut ChaCha8Rng, block: &Block, tx_index: u32) -> Transactio
         from: bytes(rng),
         status: (kind != 0).then(|| rng.random()),
         state_root: (kind == 0).then(|| bytes(rng)),
+        // An empty list is a value, and not the same as none.
         access_list: (tx_type >= 1).then(|| {
-            List::new(vec![AccessListItem {
+            let items = (tx_type != 2).then(|| AccessListItem {
                 address: bytes(rng),
                 storage_keys: List::new(vec![bytes(rng), bytes(rng)]),
-            }])
+            });
+            items.into_iter().collect()
         }),
         blob_versioned_hashes: (tx_type == 3).then(|| List::new(vec![bytes(rng)])),
         authorization_list: (tx_type == 4).then(|| {

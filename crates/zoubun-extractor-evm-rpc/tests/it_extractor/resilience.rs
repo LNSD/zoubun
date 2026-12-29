@@ -5,7 +5,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use zoubun_extractor_evm_rpc::{
     BackfillError,
-    Table,
     rpc::{
         Transport,
         TransportError,
@@ -48,7 +47,7 @@ async fn run_with_a_block_of_history_out_of_reach_goes_on_and_takes_nothing_back
             tokio::time::sleep(Duration::from_secs(5)).await;
             world.node.change(|chain| chain.mine(1));
             tokio::time::sleep(Duration::from_secs(5)).await;
-            world.read(Table::Blocks).await
+            world.read("blocks").await
         };
 
         //* When
@@ -57,7 +56,7 @@ async fn run_with_a_block_of_history_out_of_reach_goes_on_and_takes_nothing_back
                 err = world.run() => panic!("the extractor should go on: {err:?}"),
                 () = async {
                     tokio::time::sleep(OUTAGE).await;
-                    while world.read(Table::Logs).await.position != 25 {
+                    while world.read("logs").await.position != 25 {
                         tokio::time::sleep(OUTAGE).await;
                     }
                 } => {}

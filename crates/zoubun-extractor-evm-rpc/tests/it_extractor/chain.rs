@@ -5,7 +5,6 @@ use std::time::Duration;
 use zoubun_diff::chain::TailError;
 use zoubun_extractor_evm_rpc::{
     FinalitySource,
-    Table,
     TableError,
 };
 use zoubun_extractor_evm_rpc_testing::node::{
@@ -15,10 +14,7 @@ use zoubun_extractor_evm_rpc_testing::node::{
 use zoubun_schema::block::BlockNum;
 use zoubun_table_zail::entry::FIRST;
 
-use crate::world::{
-    TABLES,
-    World,
-};
+use crate::world::World;
 
 /// Changes the chain some time after the extractor has started.
 async fn later(node: &ScriptedNode, change: impl FnOnce(&ScriptedNode)) {
@@ -36,7 +32,8 @@ async fn run_with_every_kind_of_transaction_stores_the_rows_of_the_chain() {
 
     //* Then
     world.assert_equals_chain().await;
-    for table in TABLES {
+    for table in &world.config.tables {
+        let table = table.name.as_ref();
         let stored = world.read(table).await;
         assert_eq!(stored.retracted, 0, "nothing was replaced");
         assert_eq!(
@@ -59,7 +56,7 @@ async fn run_with_a_later_start_block_stores_nothing_before_it() {
 
     //* Then
     world.assert_equals_chain().await;
-    let stored = world.read(Table::Blocks).await;
+    let stored = world.read("blocks").await;
     assert_eq!(stored.inserted, 3, "blocks 2 to 4 are stored");
 }
 
@@ -186,7 +183,8 @@ async fn run_with_reported_finality_settles_up_to_the_finalized_block() {
     tokio::join!(world.run_to([8; 3]), finalize);
 
     //* Then
-    for table in TABLES {
+    for table in &world.config.tables {
+        let table = table.name.as_ref();
         let stored = world.read(table).await;
         // Commit 2 is block 0.
         assert_eq!(stored.settled.get(), 6, "{table} has settled block 4");
@@ -205,7 +203,8 @@ async fn run_with_a_block_released_by_depth_settles_nothing() {
 
     //* Then
     world.assert_equals_chain().await;
-    for table in TABLES {
+    for table in &world.config.tables {
+        let table = table.name.as_ref();
         let settled = world.read(table).await.settled;
         assert_eq!(settled, FIRST, "{table} settles only what is reported");
     }
@@ -225,7 +224,8 @@ async fn run_with_blocks_released_by_a_full_ring_settles_nothing_more() {
     world.run_to_head().await;
 
     //* Then
-    for table in TABLES {
+    for table in &world.config.tables {
+        let table = table.name.as_ref();
         let settled = world.read(table).await.settled;
         assert_eq!(settled.get(), 2, "{table} settles only block 0");
     }

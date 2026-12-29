@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use zoubun_extractor_evm_rpc::Table;
 use zoubun_extractor_evm_rpc_testing::node::Ask;
 
 use crate::world::{
@@ -146,7 +145,7 @@ async fn run_with_one_table_stalled_keeps_the_others_near_it() {
     let stall = async {
         world.store.stall(&["logs"]);
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let read = world.read(Table::Blocks).await.position;
+        let read = world.read("blocks").await.position;
         let asked = times_asked(&world).into_keys().last();
         world.store.stall(&[]);
         (read, asked)

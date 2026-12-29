@@ -240,7 +240,7 @@ fn stretches_with_tables_that_stopped_apart_reads_what_any_of_them_lacks_once() 
     let mut frontiers = [planned(), ahead, other];
 
     //* When
-    let result = stretches(frontiers.each_mut());
+    let result = stretches(frontiers.iter_mut().collect());
 
     //* Then
     let expected = [
@@ -250,7 +250,7 @@ fn stretches_with_tables_that_stopped_apart_reads_what_any_of_them_lacks_once() 
     ];
     let expected = expected.map(|(end, tables)| Stretch {
         end: BlockNum::new(end),
-        tables: tables.map(|next| next.map(BlockNum::new)),
+        tables: tables.map(|next| next.map(BlockNum::new)).into(),
     });
     assert_eq!(result, expected, "each block belongs to one stretch");
     let [whole, ..] = frontiers;

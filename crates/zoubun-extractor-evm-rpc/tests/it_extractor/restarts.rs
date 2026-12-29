@@ -6,7 +6,6 @@ use zoubun_extractor_evm_rpc::{
     FinalitySource,
     PrepareError,
     ResumePointError,
-    Table,
 };
 use zoubun_schema::block::BlockNum;
 
@@ -70,7 +69,7 @@ async fn run_with_a_newer_block_final_resumes_at_the_newest_final_commit() {
     world.run_to_head().await;
     // More became final while nothing ran, so the table does not know it.
     world.node.change(|chain| chain.finalize(6));
-    let before = world.read(Table::Blocks).await;
+    let before = world.read("blocks").await;
     assert_eq!(before.settled.get(), 2, "only block 0 is settled");
 
     //* When
@@ -78,7 +77,7 @@ async fn run_with_a_newer_block_final_resumes_at_the_newest_final_commit() {
 
     //* Then
     world.assert_equals_chain().await;
-    let after = world.read(Table::Blocks).await;
+    let after = world.read("blocks").await;
     assert_eq!(after.retracted, -2, "only blocks 7 and 8 are taken back");
     assert_eq!(
         after.head.get(),
@@ -197,7 +196,7 @@ async fn run_with_another_extractor_on_the_tables_goes_on_after_a_conflict() {
     //* Then
     world.run_to_head().await;
     world.assert_equals_chain().await;
-    let retracted = world.read(Table::Blocks).await.retracted;
+    let retracted = world.read("blocks").await.retracted;
     assert!(
         retracted < 0,
         "one should have taken back what the other wrote"

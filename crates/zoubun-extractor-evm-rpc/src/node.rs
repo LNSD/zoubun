@@ -15,18 +15,18 @@ use crate::{
         RpcError,
         Transport,
     },
-    table::Table,
 };
 
 /// Serves the blocks of the current round with their rows for one table.
 #[derive(Debug)]
 pub struct TableNode<'a, T> {
     round: &'a Round<'a, T>,
-    table: Table,
+    /// The place of the table in the plan.
+    table: usize,
 }
 
 impl<'a, T> TableNode<'a, T> {
-    pub const fn new(round: &'a Round<'a, T>, table: Table) -> Self {
+    pub const fn new(round: &'a Round<'a, T>, table: usize) -> Self {
         Self { round, table }
     }
 }

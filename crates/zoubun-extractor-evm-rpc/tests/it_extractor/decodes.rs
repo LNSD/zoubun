@@ -13,7 +13,6 @@ use std::{
 
 use zoubun_extractor_evm_rpc::{
     BackfillError,
-    Table,
     rpc::{
         BlockingPool,
         Decode,
@@ -203,7 +202,7 @@ async fn run_with_one_decode_held_asks_for_the_blocks_after_it() {
         pool.set(Fate::Run);
         tokio::time::sleep(A_WHILE).await;
         let asked = [1, 2, 3, 4, 5].map(|number| times_asked(&world, number));
-        let seen = (pool.held(), asked, world.read(Table::Blocks).await);
+        let seen = (pool.held(), asked, world.read("blocks").await);
         pool.release_newest();
         seen
     };

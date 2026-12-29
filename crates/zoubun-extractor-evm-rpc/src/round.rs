@@ -9,7 +9,10 @@
 //! When it asks for a number again, it gets a new answer and not the one that it already had.
 
 use std::{
-    collections::BTreeMap,
+    collections::{
+        BTreeMap,
+        BTreeSet,
+    },
     sync::{
         Arc,
         Mutex,
@@ -29,15 +32,13 @@ use zoubun_schema::block::BlockNum;
 use crate::{
     finality::FinalitySource,
     link::Link,
+    plan::Plan,
     rpc::{
         Client,
         RpcError,
         Transport,
     },
-    table::{
-        BlockRows,
-        Table,
-    },
+    table::BlockRows,
 };
 
 /// The answer for one number, once somebody has waited for it.
@@ -47,6 +48,7 @@ type Answer = Arc<OnceCell<Option<BlockRows>>>;
 #[derive(Debug)]
 pub struct Round<'a, T> {
     client: &'a Client<T>,
+    plan: &'a Arc<Plan>,
     finality: FinalitySource,
     // Never held across an await.
     state: Mutex<State>,
@@ -62,13 +64,17 @@ struct State {
 #[derive(Debug, Default)]
 struct Held {
     answer: Answer,
-    /// Which tables have asked, in the order of [`Table::ALL`].
-    taken: [bool; 3],
+    /// The tables that have asked, by their place in the plan.
+    taken: BTreeSet<usize>,
 }
 
 impl<'a, T: Transport> Round<'a, T> {
     /// Begins the first round.
-    pub async fn begin(client: &'a Client<T>, finality: FinalitySource) -> Result<Self, RpcError> {
+    pub async fn begin(
+        client: &'a Client<T>,
+        plan: &'a Arc<Plan>,
+        finality: FinalitySource,
+    ) -> Result<Self, RpcError> {
         let head = view(client, finality).await?;
         let state = Mutex::new(State {
             head,
@@ -76,6 +82,7 @@ impl<'a, T: Transport> Round<'a, T> {
         });
         Ok(Self {
             client,
+            plan,
             finality,
             state,
         })
@@ -91,7 +98,7 @@ impl<'a, T: Transport> Round<'a, T> {
         let mut head = view(self.client, self.finality).await?;
         let mut held = BTreeMap::new();
         if head.link.number > limit {
-            let Some(block) = self.client.block(limit).await? else {
+            let Some(block) = self.client.block(self.plan, limit).await? else {
                 return Ok(None);
             };
             head = Head {
@@ -106,7 +113,7 @@ impl<'a, T: Transport> Round<'a, T> {
                 }),
             };
             let answer = Arc::new(OnceCell::new_with(Some(Some(block))));
-            let taken = [false; 3];
+            let taken = BTreeSet::new();
             held.insert(limit, Held { answer, taken });
         }
         let number = head.link.number;
@@ -119,11 +126,11 @@ impl<'a, T: Transport> Round<'a, T> {
         self.state().head.clone()
     }
 
-    /// The block at `at` with its rows for `table`, or `None` if the node has none there and the
+    /// The block at `at` with its rows for the table at `table` in the plan, or `None` if the node has none there and the
     /// chain need not have one.
     pub async fn block(
         &self,
-        table: Table,
+        table: usize,
         at: BlockNum,
         must_exist: bool,
     ) -> Result<Option<Block<Link>>, RpcError> {
@@ -132,27 +139,28 @@ impl<'a, T: Transport> Round<'a, T> {
         let answer = self.answer(table, at);
         let read = || async {
             if must_exist {
-                self.client.existing_block(at).await.map(Some)
+                self.client.existing_block(self.plan, at).await.map(Some)
             } else {
-                self.client.block(at).await
+                self.client.block(self.plan, at).await
             }
         };
         let block = match answer.get_or_try_init(read).await? {
             // Read for a table that could do without it.
-            None if must_exist => Some(self.client.existing_block(at).await?.of(table)),
+            None if must_exist => Some(self.client.existing_block(self.plan, at).await?.of(table)),
             block => block.as_ref().map(|block| block.of(table)),
         };
         Ok(block)
     }
 
-    fn answer(&self, table: Table, at: BlockNum) -> Answer {
+    fn answer(&self, table: usize, at: BlockNum) -> Answer {
         let mut state = self.state();
         let held = state.held.entry(at).or_default();
-        if held.taken[table.index()] {
+        if !held.taken.insert(table) {
             *held = Held::default();
+            held.taken.insert(table);
         }
-        held.taken[table.index()] = true;
-        let (answer, all) = (Arc::clone(&held.answer), held.taken == [true; 3]);
+        let all = held.taken.len() == self.plan.tables.len();
+        let answer = Arc::clone(&held.answer);
         if all {
             state.held.remove(&at);
         }

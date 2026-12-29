@@ -1,13 +1,45 @@
 //! Follows an EVM chain over JSON-RPC, and keeps its blocks, transactions and logs in ZAIL tables.
 //!
-//! The future of [`new`] asks a node for blocks through a [`Client`](rpc::Client) and commits their rows to three
-//! [tables](Table), which it creates and finds again by name. The sum of the weights of a table is
-//! its content on the chain as it now is. When the chain replaces blocks, the rows of the old ones
-//! are committed again at -1 before the new ones at +1.
+//! The future of [`new`] asks a node for blocks through a [`Client`](rpc::Client) and commits their
+//! rows to the configured [tables](Config::tables), which it creates and finds again by name. The sum
+//! of the weights of a table is its content on the chain as it now is. When the chain replaces blocks,
+//! the rows of the old ones are committed again at -1 before the new ones at +1.
 //!
-//! [`records`] declares the rows. Each record is the only source of the schema, the builders and the
-//! reader of its table, for the extractor and for test fixtures alike. [`numeric`] holds the numbers
-//! that Arrow has no unsigned integer for, and refuses those that do not fit their column.
+//! # The tables
+//!
+//! A [`TableConfig`] is a name, a [kind of row](RowKind) and an Arrow schema. Each column of the schema
+//! names one of the [fields](#the-fields) below and is filled with it. [`RowKind::schema`] has all of
+//! them, and a schema with fewer, or in another order, makes a smaller table:
+//!
+//! ```
+//! use zoubun_extractor_evm_rpc::{
+//!     RowKind,
+//!     TableConfig,
+//! };
+//!
+//! let all = RowKind::Log.schema();
+//! let columns = ["block_num", "timestamp", "address", "topic0"].map(|name| all.index_of(name));
+//! let columns = columns.into_iter().collect::<Result<Vec<_>, _>>()?;
+//! let events = TableConfig {
+//!     name: "events".parse()?,
+//!     kind: RowKind::Log,
+//!     schema: all.project(&columns)?.into(),
+//! };
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The configuration is turned into one plan at the start, which is logged and does not change. It has
+//! the calls to make for a block and the conversions of each table. A call that no table needs is not
+//! sent. A schema that names no field, or gives it another type or nullability, stops the start with a
+//! [`PlanError`] before anything is sent or stored.
+//!
+//! What a node sends is checked in the same way whatever the columns are: the parts of a block have to
+//! agree with each other. Only a value that no column can hold depends on them. It stops the run if a
+//! table names its field.
+//!
+//! [`numeric`] holds the numbers that Arrow has no unsigned integer for, and [`nested`] the items of
+//! the columns that are lists.
+#![doc = include_str!("catalog.md")]
 //!
 //! # From the node to a table
 //!
@@ -16,8 +48,8 @@
 //! are read at the same time, and committed as they come, so the newest blocks are in the tables long
 //! before all of the history is.
 //!
-//! **Each block is asked for once**, with its receipts, and gives the rows of all three tables. Each
-//! table has its own commits, so one can be ahead of another for a while.
+//! **Each block is asked for once**, with its receipts if a table needs them, and gives the rows of all
+//! tables. Each table has its own commits, so one can be ahead of another for a while.
 //!
 //! - **History** goes straight to the tables, at +1. A pipeline of two tasks reads each range: it
 //!   asks for blocks ahead of the one that is due, has several replies decoded at once, and puts
@@ -25,7 +57,7 @@
 //!   those after it, and [`reorder_blocks`](Backfill::reorder_blocks) bounds how many wait for it.
 //! - **The tail** goes through a ring for each table. The [chain module](zoubun_diff::chain) of
 //!   `zoubun-diff` finds forks and says what to take back. Nothing here decides about a fork. Each
-//!   block becomes one commit, also one without rows. The three tails look at the chain together, in
+//!   block becomes one commit, also one without rows. The tails look at the chain together, in
 //!   rounds, and share what a round reads. The next round reads anew, so a replaced block never comes
 //!   out of memory. Between two rounds is the [`poll_interval`](Config::poll_interval).
 //!
@@ -58,7 +90,7 @@
 //!
 //! - A range of the history begins again after the last block that it handed on. Nothing is taken
 //!   back, and all else goes on.
-//! - The tail cannot go on alone, because its rings are lost. All three tables are opened again, as
+//! - The tail cannot go on alone, because its rings are lost. All tables are opened again, as
 //!   after a restart.
 //!
 //! The first wait is one second, and each one after it is twice as long, up to
@@ -91,29 +123,32 @@
 //! - plus the blocks of each fork that is expected in that time, because a replaced block keeps its
 //!   slot for a while.
 //!
-//! On Ethereum the finalized block is 64 to 96 blocks behind, so 128 leaves room for forks. Each of
-//! the three rings holds the rows of that many blocks in memory.
+//! On Ethereum the finalized block is 64 to 96 blocks behind, so 128 leaves room for forks. The ring
+//! of each table holds the rows of that many blocks in memory.
 //!
 //! # Limits
 //!
-//! - The three tables are not committed together. A reader can see a block in one before the others.
+//! - The tables are not committed together. A reader can see a block in one before the others.
 //! - Until the history is complete, a table has gaps between its oldest and its newest rows.
 //! - After a long time without a run, the tail catches up one block after the other. Only the history
 //!   of a new table is read side by side.
 //! - Two extractors on the same tables are safe and of no use. They take back each other's commits.
 //! - Signatures and roots are not computed again. A node that invents a consistent chain is believed.
-//!
-//! A record is a plain row, and nothing in [`records`] depends on the weight.
+//! - A stored table keeps its columns and not its kind of row. When a name is configured again with the
+//!   same columns and another kind, rows of both kinds end up in one table.
 
 mod backfill;
+mod catalog;
+mod decode;
 mod extractor;
 mod finality;
 mod frontier;
 mod link;
 mod logging;
+pub mod nested;
 mod node;
 pub mod numeric;
-pub mod records;
+mod plan;
 mod restarts;
 mod resume;
 mod round;
@@ -121,6 +156,7 @@ pub mod rpc;
 mod table;
 #[cfg(test)]
 mod tests;
+mod wire;
 mod writer;
 
 pub use self::{
@@ -134,7 +170,6 @@ pub use self::{
         RunError,
         StartError,
         TableError,
-        TableNames,
         new,
     },
     finality::FinalitySource,
@@ -143,6 +178,10 @@ pub use self::{
         TokenError,
     },
     link::Link,
+    plan::PlanError,
     resume::ResumePointError,
-    table::Table,
+    table::{
+        RowKind,
+        TableConfig,
+    },
 };

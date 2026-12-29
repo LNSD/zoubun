@@ -1,4 +1,4 @@
-//! The schema of each table, written out by hand.
+//! The default schema of each kind of row, written out by hand.
 //!
 //! Names and types are literals on purpose. Taken from the shared crate, they would follow a change
 //! there, and files that are already stored would not.
@@ -9,12 +9,10 @@ use arrow_schema::{
     Schema,
     TimeUnit,
 };
-use zoubun_schema::typed_arrow::schema::SchemaMeta as _;
 
-use crate::records::{
-    Block,
-    Log,
-    Transaction,
+use crate::{
+    catalog::Method,
+    table::RowKind,
 };
 
 const HASH: DataType = DataType::FixedSizeBinary(32);
@@ -52,7 +50,7 @@ fn schema_with_block_returns_the_blocks_table() {
     ]);
 
     //* When
-    let schema = Block::schema();
+    let schema = RowKind::Block.schema();
 
     //* Then
     assert_eq!(*schema, expected, "the blocks table should not change");
@@ -109,7 +107,7 @@ fn schema_with_transaction_returns_the_transactions_table() {
     ]);
 
     //* When
-    let schema = Transaction::schema();
+    let schema = RowKind::Transaction.schema();
 
     //* Then
     assert_eq!(
@@ -137,7 +135,7 @@ fn schema_with_log_returns_the_logs_table() {
     ]);
 
     //* When
-    let schema = Log::schema();
+    let schema = RowKind::Log.schema();
 
     //* Then
     assert_eq!(*schema, expected, "the logs table should not change");
@@ -150,4 +148,47 @@ fn utc_nanos() -> DataType {
 /// A list whose items are never null.
 fn list(item: DataType) -> DataType {
     DataType::List(Field::new("item", item, false).into())
+}
+
+#[test]
+fn fields_with_every_kind_of_row_are_as_documented() {
+    //* Given
+    let documented = include_str!("../catalog.md").lines();
+    let documented = documented.filter(|line| line.starts_with("| `"));
+    let documented = documented.map(|line| {
+        let cells: Vec<_> = line.split(" | ").take(4).collect();
+        cells.join(" | ")
+    });
+
+    //* When
+    let fields = [RowKind::Block, RowKind::Transaction, RowKind::Log].map(RowKind::fields);
+
+    //* Then
+    let fields = fields.into_iter().flatten().map(|field| {
+        let null = if field.nullable { "yes" } else { "no" };
+        let method = match field.method {
+            Method::GetBlock => "block",
+            Method::GetReceipts => "receipts",
+        };
+        let data_type = documented_type(&field.data_type());
+        format!("| `{}` | {data_type} | {null} | {method}", field.name)
+    });
+    assert_eq!(
+        documented.collect::<Vec<_>>(),
+        fields.collect::<Vec<_>>(),
+        "the documentation should show the catalog"
+    );
+}
+
+fn documented_type(data_type: &DataType) -> String {
+    let DataType::List(item) = data_type else {
+        return data_type.to_string();
+    };
+    match item.data_type() {
+        DataType::Struct(fields) if fields.len() == 2 => {
+            "list of [`AccessListItem`](nested::AccessListItem)".to_owned()
+        }
+        DataType::Struct(_) => "list of [`Authorization`](nested::Authorization)".to_owned(),
+        item => format!("list of {item}"),
+    }
 }

@@ -99,6 +99,7 @@ struct State {
     rng: ChaCha8Rng,
     rules: Vec<Rule>,
     asked: Vec<Ask>,
+    asked_whole: bool,
     open: usize,
     most_open: usize,
     /// Of 1000 batches, those that meet a random fault or an older view.
@@ -122,6 +123,7 @@ impl ScriptedNode {
             rng: ChaCha8Rng::seed_from_u64(seed),
             rules: Vec::new(),
             asked: Vec::new(),
+            asked_whole: false,
             open: 0,
             most_open: 0,
             trouble: 0,
@@ -192,12 +194,19 @@ impl ScriptedNode {
 
     /// Forgets the calls so far.
     pub fn forget(&self) {
-        self.state().asked.clear();
+        let mut state = self.state();
+        state.asked.clear();
+        state.asked_whole = false;
     }
 
     /// Every call so far.
     pub fn asked(&self) -> Vec<Ask> {
         self.state().asked.clone()
+    }
+
+    /// Whether a block was asked for with whole transactions so far.
+    pub fn asked_whole_transactions(&self) -> bool {
+        self.state().asked_whole
     }
 
     /// The most batches that waited for an answer at one time.
@@ -265,6 +274,7 @@ impl State {
     fn arrive(&mut self, calls: &[Value]) -> (Option<Fault>, Duration) {
         let asks: Vec<_> = calls.iter().map(ask).collect();
         self.asked.extend(&asks);
+        self.asked_whole |= calls.iter().any(is_whole);
         let mut fault = None;
         let mut delay = Duration::ZERO;
         for rule in std::mem::take(&mut self.rules) {
@@ -327,8 +337,7 @@ impl State {
             .filter(|_| lags)
             .unwrap_or(self.chain.now());
         let results = calls.iter().map(|call| {
-            let whole = call["params"][1] == json!(true);
-            let result = result(view, self.chain_id, ask(call), whole, fault);
+            let result = result(view, self.chain_id, ask(call), is_whole(call), fault);
             json!({ "jsonrpc": "2.0", "id": call["id"], "result": result })
         });
         let mut results: Vec<_> = results.collect();
@@ -381,6 +390,11 @@ fn result(chain: &View, chain_id: u64, ask: Ask, whole: bool, fault: Option<Faul
             json!(receipts)
         }
     }
+}
+
+/// Whether a call asks for whole transactions.
+fn is_whole(call: &Value) -> bool {
+    call["params"][1] == json!(true)
 }
 
 /// What a call asks for. Nothing that the extractor should not ask is answered.

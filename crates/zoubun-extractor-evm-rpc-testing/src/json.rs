@@ -5,13 +5,13 @@ use serde_json::{
     Value,
     json,
 };
-use zoubun_extractor_evm_rpc::{
-    numeric::Quantity,
-    records::Transaction,
-};
+use zoubun_extractor_evm_rpc::numeric::Quantity;
 use zoubun_schema::block::Word;
 
-use crate::chain::BlockRows;
+use crate::{
+    chain::BlockRows,
+    records::Transaction,
+};
 
 /// The result of `eth_getBlockByNumber`.
 pub fn block(rows: &BlockRows, whole_transactions: bool) -> Value {

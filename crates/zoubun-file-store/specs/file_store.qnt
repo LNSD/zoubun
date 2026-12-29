@@ -11,6 +11,12 @@
 /// them on the crate itself. Also left out: `Unsupported`, the steps inside a listing, and how names,
 /// keys and extensions are spelled.
 ///
+/// **G-1 and G-3 are not about a file written in parts.** Completing one replaces the object at its
+/// key, so such a file relies on an ID that no other file has, and not on the atomic create.
+///
+/// **G-5 holds for an open file only on a store that tells objects apart** (`DISTINCT_VERSIONS`). On
+/// a store without ETags, a file opened before a delete reads the bytes of the next file of its ID.
+///
 /// **Belongs to** `crates/zoubun-file-store`, and changes in the same pull request as the behaviour
 /// it covers. `tests/quint-file-store.rs` replays its traces on the real `Vfs`.
 ///
@@ -50,7 +56,11 @@ module file_store {
     | Keys(Set[Key])
 
   type Observation = Nothing | Observed({ call: Call, outcome: Outcome })
-  type Handle = Closed | Opened({ key: Key, version: int })
+  /// `version` is what the store reported when the file was opened, and all that a client knows.
+  /// `nth` says which of the objects that the key has held it is. No client sees it: the invariants
+  /// need it to tell two objects apart when the store does not.
+  type OpenFile = { key: Key, version: int, nth: int }
+  type Handle = Closed | Opened(OpenFile)
   type Latest = Nobody | Client(int)
 
   /// An object from its creation to its removal.
@@ -120,7 +130,7 @@ module file_store {
 
   def roomAt(key: Key): bool = versions.countOf(key) < MAX_VERSIONS
 
-  def opened(client: int): Set[{ key: Key, version: int }] =
+  def opened(client: int): Set[OpenFile] =
     match handles.get(client) {
       | Closed => Set()
       | Opened(h) => Set(h)
@@ -313,7 +323,9 @@ module file_store {
     val key = fileKey(g, f)
     all {
       getFound(key, Always),
-      handles' = handles.set(c, Opened({ key: key, version: objects.get(key).version })),
+      handles' = handles.set(c, Opened({
+        key: key, version: objects.get(key).version, nth: versions.get(key),
+      })),
       lives' = lives,
       observe(c, Open(key), Done),
       label("openOk", onFile(c, g, f)),
@@ -541,11 +553,12 @@ module file_store {
     | _ => true
   })
 
-  /// A client has the object that is at `key` now open, and not an earlier one.
+  /// A client has the object that is at `key` now open, and not an earlier one. It does not ask the
+  /// store's versions, or it could not see that they fail to tell two objects apart.
   def stillOpen(key: Key): bool = match latest {
     | Nobody => false
     | Client(c) => opened(c).exists(h =>
-        h.key == key and has(key) and objects.get(key).version == h.version)
+        h.key == key and has(key) and versions.get(key) == h.nth)
   }
 
   /// L-1. One publish of a number returns `Ok` until the entry is retired.
@@ -588,18 +601,22 @@ module file_store {
 }
 
 /// The entries of one group, small enough to visit every state: three clients and one number.
+/// `just verify-spec` does.
 module file_store_entries {
   import file_store(
     ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true,
     CLIENTS = Set(1, 2, 3), GROUPS = Set(1), SEQS = Set(1), FILES = Set(),
     MAX_VERSIONS = 2, MAX_IN_FLIGHT = 1
   ).*
 }
 
 /// The files of one group, small enough to visit every state: three clients and one file.
+/// `just verify-spec` does.
 module file_store_files {
   import file_store(
     ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true,
     CLIENTS = Set(1, 2, 3), GROUPS = Set(1), SEQS = Set(), FILES = Set(1),
     MAX_VERSIONS = 2, MAX_IN_FLIGHT = 1
   ).*

@@ -5,6 +5,7 @@
 module file_store_test {
   import file_store(
     ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true,
     CLIENTS = Set(1, 2, 3), GROUPS = Set(1, 2), SEQS = Set(1, 2), FILES = Set(1, 2),
     MAX_VERSIONS = 100, MAX_IN_FLIGHT = 4
   ).* from "./file_store"
@@ -102,6 +103,7 @@ module file_store_test {
 module without_atomic_create {
   import file_store(
     ATOMIC_CREATE = false, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true,
     CLIENTS = Set(1, 2, 3), GROUPS = Set(1), SEQS = Set(1), FILES = Set(1),
     MAX_VERSIONS = 100, MAX_IN_FLIGHT = 1
   ).* from "./file_store"
@@ -133,6 +135,7 @@ module without_atomic_create {
 module without_consistent_read {
   import file_store(
     ATOMIC_CREATE = true, CONSISTENT_READ = false, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true,
     CLIENTS = Set(1, 2, 3), GROUPS = Set(1), SEQS = Set(1), FILES = Set(1),
     MAX_VERSIONS = 100, MAX_IN_FLIGHT = 1
   ).* from "./file_store"
@@ -149,6 +152,7 @@ module without_consistent_read {
 module without_consistent_list {
   import file_store(
     ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = false,
+    DISTINCT_VERSIONS = true,
     CLIENTS = Set(1, 2, 3), GROUPS = Set(1), SEQS = Set(1), FILES = Set(1),
     MAX_VERSIONS = 100, MAX_IN_FLIGHT = 1
   ).* from "./file_store"
@@ -159,4 +163,31 @@ module without_consistent_list {
     .expect(writesStayVisible)
     .then(seqsOk(2, 1, Set()))
     .expect(not(writesStayVisible))
+}
+
+/// The store that cannot tell two objects at one key apart.
+module without_distinct_versions {
+  import file_store(
+    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = false,
+    CLIENTS = Set(1, 2, 3), GROUPS = Set(1), SEQS = Set(1), FILES = Set(1),
+    MAX_VERSIONS = 100, MAX_IN_FLIGHT = 1
+  ).* from "./file_store"
+
+  /// A file opened before a delete reads the bytes of the file that another client created after it:
+  /// G-5 breaks, and nothing else shows it.
+  run staleHandleReadsReplacementTest = init
+    .then(createOk(1, 1, 1))
+    .then(openOk(2, 1, 1))
+    .then(deleteOk(1, 1, 1))
+    .then(createOk(3, 1, 1))
+    .expect(deletedFilesAreGone)
+    .then(readOk(2, fileKey(1, 1), 1))
+    .expect(and {
+      last.get(2) == Observed({
+        call: Read(fileKey(1, 1)), outcome: Whole(contentOf(3, fileKey(1, 1))) }),
+      not(deletedFilesAreGone),
+      createIsExclusive, filesNeverChange, writesStayVisible, publishIsExclusive,
+      entriesNeverChange,
+    })
 }

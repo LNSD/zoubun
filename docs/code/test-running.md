@@ -39,6 +39,7 @@ Run these in the Nix shell that has the `quint` program and its Java: `nix devel
 | Check | Command |
 |---|---|
 | All that CI runs | `just test-spec` |
+| Every state of the small file store instances | `just verify-spec` |
 | Types | `quint typecheck crates/<crate>/specs/<system>.qnt` |
 | Fixed scenarios | `quint test crates/<crate>/specs/<system>_test.qnt` |
 | Sampled traces | `quint run crates/<crate>/specs/<system>.qnt --main <instance> --invariants <names> --seed <seed> --max-samples 10000` |

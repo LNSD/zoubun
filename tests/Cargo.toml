@@ -11,7 +11,10 @@ arrow-schema = { version = "60.3", default-features = false }
 bytes = "1.12"
 futures = "0.3"
 rand = { version = "0.10", default-features = false, features = ["chacha"] }
+tokio = { version = "1.55", features = ["rt", "test-util", "time"] }
 zoubun-diff = { path = "../crates/zoubun-diff" }
+zoubun-extractor-evm-rpc = { path = "../crates/zoubun-extractor-evm-rpc" }
+zoubun-extractor-evm-rpc-testing = { path = "../crates/zoubun-extractor-evm-rpc-testing" }
 zoubun-file-store = { path = "../crates/zoubun-file-store" }
 zoubun-file-store-testing = { path = "../crates/zoubun-file-store-testing" }
 zoubun-schema = { path = "../crates/zoubun-schema" }

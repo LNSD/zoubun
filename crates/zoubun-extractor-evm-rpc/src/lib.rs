@@ -1,13 +1,147 @@
-//! Blocks, transactions and logs of an EVM chain, as rows of Arrow batches.
+//! Follows an EVM chain over JSON-RPC, and keeps its blocks, transactions and logs in ZAIL tables.
 //!
-//! [`records`] declares the three tables. Each record is the only source of the schema, the builders
-//! and the reader of its table, for the extractor and for test fixtures alike. [`numeric`] holds the
-//! numbers that Arrow has no unsigned integer for, and refuses those that do not fit their column.
+//! The future of [`new`] asks a node for blocks through a [`Client`](rpc::Client) and commits their rows to three
+//! [tables](Table), which it creates and finds again by name. The sum of the weights of a table is
+//! its content on the chain as it now is. When the chain replaces blocks, the rows of the old ones
+//! are committed again at -1 before the new ones at +1.
 //!
-//! A record is a plain row. [`append_weight`](zoubun_schema::weighted::append_weight) turns a batch
-//! of them into changes, and nothing here depends on that column.
+//! [`records`] declares the rows. Each record is the only source of the schema, the builders and the
+//! reader of its table, for the extractor and for test fixtures alike. [`numeric`] holds the numbers
+//! that Arrow has no unsigned integer for, and refuses those that do not fit their column.
+//!
+//! # From the node to a table
+//!
+//! What was final when the tables were created is history. It is cut into
+//! [ranges](Backfill::partitions), which are read side by side. The newest blocks are the tail. Both
+//! are read at the same time, and committed as they come, so the newest blocks are in the tables long
+//! before all of the history is.
+//!
+//! **Each block is asked for once**, with its receipts, and gives the rows of all three tables. Each
+//! table has its own commits, so one can be ahead of another for a while.
+//!
+//! - **History** goes straight to the tables, at +1. A pipeline of three tasks reads each range: it
+//!   asks for blocks ahead of the one that is due, makes rows of the replies, and puts
+//!   [`commit_blocks`](Backfill::commit_blocks) of them into one commit. A late block holds back only
+//!   those after it, and [`reorder_blocks`](Backfill::reorder_blocks) bounds how many wait for it.
+//! - **The tail** goes through a ring for each table. The [chain module](zoubun_diff::chain) of
+//!   `zoubun-diff` finds forks and says what to take back. Nothing here decides about a fork. Each
+//!   block becomes one commit, also one without rows. The three tails look at the chain together, in
+//!   rounds, and share what a round reads. The next round reads anew, so a replaced block never comes
+//!   out of memory. Between two rounds is the [`poll_interval`](Config::poll_interval).
+//!
+//! Every queue in between is short. When commits are slow, reading waits, and a table that is slower
+//! than the others holds them back. No more than [`max_requests`](rpc::Options::max_requests)
+//! requests are open at a time.
+//!
+//! Every commit stores what is left to read after it: where the tail is, and the ranges that are not
+//! finished. The number in a boundary is the lowest block that is missing. Where two ranges meet, and
+//! where the history meets the tail, the hashes are compared as soon as both sides are read. If they
+//! do not fit, the run ends with a [`SeamError`].
+//!
+//! # The start
+//!
+//! The first run creates the tables at [`start_block`](Config::start_block), which must be final:
+//! the first block of a tail can never be taken back. A later run needs the same start block.
+//!
+//! # A restart
+//!
+//! Each table resumes at its newest commit whose last block of the tail is final and still on the
+//! chain. ZAIL takes back what follows, also history that was committed after a block that is not
+//! final. Then the table goes on with what that commit left. The replaced blocks are never asked for,
+//! and neither is history that a table has. If even the settled commit is not on the chain, the run
+//! stops before it writes to any table.
+//!
+//! # When the node is out of reach
+//!
+//! A request is [repeated](rpc#retries) a few times. If the node still does not answer:
+//!
+//! - A range of the history begins again after the last block that it handed on. Nothing is taken
+//!   back, and all else goes on.
+//! - The tail cannot go on alone, because its rings are lost. All three tables are opened again, as
+//!   after a restart.
+//!
+//! The first wait is one second, and each one after it is twice as long, up to
+//! [`max_restart_delay`](Config::max_restart_delay). It begins anew after a commit. There is no limit
+//! on the number: the extractor is still there when the node is back. Each time is logged as a warning
+//! with its cause and its number. A node that comes back but does not yet call final what the tables
+//! have settled is waited for in the same way, and nothing is written until it does. The tables are opened again as well when another writer has
+//! committed to one, or when it is not known whether a commit counts.
+//!
+//! What waiting does not repair ends the run with a [`RunError`]: a reply that makes no sense, a node
+//! that contradicts itself after all retries, a fork below the ring, a seam that does not fit, a
+//! settled block that is not on the chain, and a store that fails otherwise. At the start, a node that
+//! is out of reach, or behind what the tables have settled, is a [`StartError`].
+//!
+//! # Finality
+//!
+//! The default is the `finalized` block of the node. Only that settles a commit for good. A
+//! [depth](FinalitySource::Depth), and a full ring, are assumptions: they let go of a block in memory
+//! and settle nothing, so a later run can still take it back.
+//!
+//! # The length of the ring
+//!
+//! A fork that replaces more blocks than the ring still holds ends the run with
+//! [`ForkBeyondRing`](zoubun_diff::chain::TailError::ForkBeyondRing). Nothing is written for it, and
+//! the next run repairs the tables, at the price of reading the blocks since the settled commit
+//! again. To avoid that, a ring needs:
+//!
+//! - the blocks between the head and the finalized one, at the most,
+//! - plus one,
+//! - plus the blocks of each fork that is expected in that time, because a replaced block keeps its
+//!   slot for a while.
+//!
+//! On Ethereum the finalized block is 64 to 96 blocks behind, so 128 leaves room for forks. Each of
+//! the three rings holds the rows of that many blocks in memory.
+//!
+//! # Limits
+//!
+//! - The three tables are not committed together. A reader can see a block in one before the others.
+//! - Until the history is complete, a table has gaps between its oldest and its newest rows.
+//! - After a long time without a run, the tail catches up one block after the other. Only the history
+//!   of a new table is read side by side.
+//! - Two extractors on the same tables are safe and of no use. They take back each other's commits.
+//! - Signatures and roots are not computed again. A node that invents a consistent chain is believed.
+//!
+//! A record is a plain row, and nothing in [`records`] depends on the weight.
 
+mod backfill;
+mod extractor;
+mod finality;
+mod frontier;
+mod link;
+mod logging;
+mod node;
 pub mod numeric;
 pub mod records;
+mod restarts;
+mod resume;
+mod round;
+pub mod rpc;
+mod table;
 #[cfg(test)]
 mod tests;
+mod writer;
+
+pub use self::{
+    backfill::{
+        Backfill,
+        BackfillError,
+    },
+    extractor::{
+        Config,
+        PrepareError,
+        RunError,
+        StartError,
+        TableError,
+        TableNames,
+        new,
+    },
+    finality::FinalitySource,
+    frontier::{
+        SeamError,
+        TokenError,
+    },
+    link::Link,
+    resume::ResumePointError,
+    table::Table,
+};

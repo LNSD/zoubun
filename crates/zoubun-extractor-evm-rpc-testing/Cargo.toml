@@ -1,0 +1,21 @@
+[package]
+name = "zoubun-extractor-evm-rpc-testing"
+description = "Test support for zoubun-extractor-evm-rpc: a scripted node over a chain that forks"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+arrow-array = { version = "60.3", default-features = false }
+arrow-cast = { version = "60.3", default-features = false }
+arrow-schema = { version = "60.3", default-features = false }
+bytes = "1.12"
+rand = { version = "0.10", default-features = false, features = ["chacha"] }
+ruint = { version = "1.21", default-features = false }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.55", features = ["time"] }
+zoubun-extractor-evm-rpc = { path = "../zoubun-extractor-evm-rpc" }
+zoubun-schema = { path = "../zoubun-schema" }

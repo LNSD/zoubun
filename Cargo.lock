@@ -2868,6 +2868,7 @@ dependencies = [
  "zoubun-file-store",
  "zoubun-file-store-testing",
  "zoubun-schema",
+ "zoubun-table-manager",
  "zoubun-table-zail",
 ]
 
@@ -3522,6 +3523,29 @@ dependencies = [
  "arrow-schema",
  "thiserror",
  "typed-arrow",
+]
+
+[[package]]
+name = "zoubun-table-manager"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arrow-array",
+ "arrow-schema",
+ "async-trait",
+ "bytes",
+ "futures",
+ "object_store",
+ "quint-connect",
+ "serde",
+ "serde_json",
+ "stateright",
+ "thiserror",
+ "tokio",
+ "zoubun-file-store",
+ "zoubun-file-store-testing",
+ "zoubun-schema",
+ "zoubun-table-zail",
 ]
 
 [[package]]

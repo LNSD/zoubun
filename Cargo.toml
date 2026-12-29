@@ -6,6 +6,7 @@ members = [
   "crates/zoubun-file-store",
   "crates/zoubun-file-store-testing",
   "crates/zoubun-schema",
+  "crates/zoubun-table-manager",
   "crates/zoubun-table-mast",
   "crates/zoubun-table-zail",
   "tests",

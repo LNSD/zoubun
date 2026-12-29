@@ -1,12 +1,17 @@
 //! Model check of the claim of a name: claimants of one name and of another, through every order of
-//! their requests, failures, crashes and writes that land late.
+//! their requests, failures, crashes and writes that land late. Also on stores that break a promise,
+//! to show which outcome depends on it.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    slice,
+};
 
 use bytes::Bytes;
 use stateright::{
     Checker,
     Model,
+    Path,
     Property,
 };
 use zoubun_file_store::{
@@ -31,21 +36,39 @@ use crate::{
         Action,
         Claimant,
         Event,
+        Failure,
     },
     registry::Registry,
 };
 
 /// What the claimants want. The number of requests that can fail is lower than what a claimant
-/// repeats, so none gives up.
+/// repeats, so none gives up while the store keeps its promises.
 #[derive(Debug, Clone)]
 struct World {
     wants: Vec<(&'static str, TableFormat)>,
     faults: u8,
     crashes: u8,
+    store: Promises,
+}
+
+/// What the store promises. A check switches one off to show what depends on it.
+#[derive(Debug, Clone, Copy)]
+struct Promises {
     /// Whether a create that meets an entry leaves it as it is, as every store must that has
     /// conditional writes.
     keeps_entries: bool,
+    /// Whether the read of an entry that is there finds it.
+    finds_entries: bool,
+    /// Whether a listing shows every entry. One that misses entries only lowers the head, because
+    /// each number below the highest one listed is read.
+    lists_head: bool,
 }
+
+const KEPT: Promises = Promises {
+    keeps_entries: true,
+    finds_entries: true,
+    lists_head: true,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct State {
@@ -65,6 +88,8 @@ struct State {
     began_again: bool,
     /// A publish was applied after the caller had crashed.
     landed_after_crash: bool,
+    /// A claimant read a log without a table that one had been told of before.
+    read_stale_log: bool,
 }
 
 /// A claimant and what it wants next.
@@ -88,6 +113,13 @@ enum Happening {
     /// publish that it was waiting for can still be applied.
     Crash(usize),
     Land(usize),
+    /// The entry is there, and the read says that there is none.
+    MissEntry(usize),
+    /// The log is read only up to entry `head`, and there are more.
+    HideHead {
+        number: usize,
+        head: usize,
+    },
 }
 
 fn json() -> Extension {
@@ -131,7 +163,7 @@ impl State {
 
     /// Whether it created the entry.
     fn publish(&mut self, world: &World, seq: Seq, content: Bytes) -> bool {
-        if !world.keeps_entries {
+        if !world.store.keeps_entries {
             let retired = self.store.retire(REGISTRY, &json(), seq);
             retired.expect("the model should not fail");
         }
@@ -159,6 +191,7 @@ impl Model for World {
             found_own: false,
             began_again: false,
             landed_after_crash: false,
+            read_stale_log: false,
         }]
     }
 
@@ -168,6 +201,16 @@ impl Model for World {
             let reads_back = matches!(place.action, Action::ReadBack(_));
             if publishes || reads_back || place.action == Action::ReadLog {
                 happenings.push(Happening::Perform(number));
+            }
+            if let Action::ReadBack(seq) = place.action
+                && !self.store.finds_entries
+                && state.entry(seq).is_some()
+            {
+                happenings.push(Happening::MissEntry(number));
+            }
+            if place.action == Action::ReadLog && !self.store.lists_head {
+                let heads = 0..state.seqs().len();
+                happenings.extend(heads.map(|head| Happening::HideHead { number, head }));
             }
             // A log that cannot be read ends the claim outside the protocol, like a crash.
             if state.faults < self.faults && (publishes || reads_back) {
@@ -205,7 +248,9 @@ impl Model for World {
                 next.places[number] = Place::new(self.wants[number], next.groups);
                 return Some(next);
             }
-            Happening::Perform(number) => number,
+            Happening::Perform(number)
+            | Happening::MissEntry(number)
+            | Happening::HideHead { number, .. } => number,
             Happening::Fail(number) | Happening::LoseReply(number) | Happening::Delay(number) => {
                 next.faults += 1;
                 number
@@ -213,11 +258,16 @@ impl Model for World {
         };
         let event = match (last.places[number].action.clone(), happening) {
             (Action::ReadLog, _) => {
+                let mut tables = next.tables();
+                if let Happening::HideHead { head, .. } = happening {
+                    tables.truncate(head);
+                }
                 let mut registry = Registry::default();
-                for table in next.tables() {
+                for table in tables {
                     // A corrupt log ends the claim outside the protocol.
                     registry.push(table).ok()?;
                 }
+                next.read_stale_log |= !invariants::log_has_told(&next.told, registry.tables());
                 Event::Log(registry)
             }
             (Action::Publish { seq, content }, Happening::Perform(_)) => {
@@ -236,6 +286,7 @@ impl Model for World {
                 Event::PublishUnclear
             }
             (Action::Publish { .. }, _) => Event::PublishUnclear,
+            (Action::ReadBack(_), Happening::MissEntry(_)) => Event::ReadBack(None),
             (Action::ReadBack(seq), Happening::Perform(_)) => Event::ReadBack(next.entry(seq)),
             _ => Event::Unanswered,
         };
@@ -269,7 +320,15 @@ impl Model for World {
                 let mut told = state.told.iter();
                 told.all(|told| invariants::told_is_registered(told, &tables))
             }),
-            Property::always("a claimant does not give up", |_, state: &State| {
+            Property::always(FRESH, |_, state: &State| !state.read_stale_log),
+            Property::always(FAILS_UNRESOLVED, |_, state: &State| {
+                let mut places = state.places.iter();
+                places.all(|place| match place.action {
+                    Action::Fail(failure) => matches!(failure, Failure::Unresolved(_)),
+                    _ => true,
+                })
+            }),
+            Property::always(NEVER_GIVES_UP, |_, state: &State| {
                 let mut places = state.places.iter();
                 !places.any(|place| matches!(place.action, Action::Fail(_)))
             }),
@@ -311,6 +370,9 @@ const NAMES: &str = "R-1: no name is registered twice";
 const GROUPS: &str = "R-2: no group is registered twice";
 const DENSE: &str = "R-3: the numbers have no gap";
 const TOLD: &str = "R-4: a claimant is told what is registered";
+const FRESH: &str = "a log that is read has every table that a claimant was told of before";
+const FAILS_UNRESOLVED: &str = "a claimant that gives up says that the entry is unresolved";
+const NEVER_GIVES_UP: &str = "a claimant does not give up";
 
 /// Explores every state of `world`, which is bounded.
 fn explore(world: World) -> impl Checker<World> {
@@ -320,6 +382,14 @@ fn explore(world: World) -> impl Checker<World> {
     checker
 }
 
+/// The state after `happenings`, each of which must be possible when it comes.
+fn follow(world: &World, happenings: &[Happening]) -> State {
+    let [init] = <[State; 1]>::try_from(world.init_states()).expect("a world begins in one state");
+    let path = Path::from_actions(world, init, happenings);
+    let path = path.expect("every step should be possible");
+    path.last_state().clone()
+}
+
 #[test]
 fn step_with_every_order_of_claims_registers_each_name_once() {
     //* Given
@@ -327,7 +397,7 @@ fn step_with_every_order_of_claims_registers_each_name_once() {
         wants: vec![("logs", Zail), ("logs", Zail), ("blocks", Zail)],
         faults: 1,
         crashes: 1,
-        keeps_entries: true,
+        store: KEPT,
     };
 
     //* When
@@ -344,7 +414,7 @@ fn step_with_two_formats_of_one_name_registers_one() {
         wants: vec![("logs", Zail), ("logs", Mast)],
         faults: 2,
         crashes: 1,
-        keeps_entries: true,
+        store: KEPT,
     };
 
     //* When
@@ -362,7 +432,7 @@ fn step_with_every_order_of_more_faults_registers_each_name_once() {
         wants: vec![("logs", Zail), ("logs", Zail), ("blocks", Zail)],
         faults: 3,
         crashes: 2,
-        keeps_entries: true,
+        store: KEPT,
     };
 
     //* When
@@ -381,7 +451,10 @@ fn step_with_a_store_that_replaces_entries_breaks_the_invariants() {
         wants: vec![("logs", Zail), ("blocks", Zail)],
         faults: 1,
         crashes: 0,
-        keeps_entries: false,
+        store: Promises {
+            keeps_entries: false,
+            ..KEPT
+        },
     };
 
     //* When
@@ -392,4 +465,238 @@ fn step_with_a_store_that_replaces_entries_breaks_the_invariants() {
         checker.assert_any_discovery(broken);
     }
     checker.assert_no_discovery(DENSE);
+}
+
+/// A read that misses an entry costs a claimant its retries, and at worst an answer.
+#[test]
+fn step_with_a_store_that_misses_entries_ends_unresolved_at_worst() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail), ("logs", Zail), ("blocks", Zail)],
+        faults: 1,
+        crashes: 0,
+        store: Promises {
+            finds_entries: false,
+            ..KEPT
+        },
+    };
+
+    //* When
+    let checker = explore(world);
+
+    //* Then
+    for kept in [NAMES, GROUPS, DENSE, TOLD, FRESH, FAILS_UNRESOLVED] {
+        checker.assert_no_discovery(kept);
+    }
+    checker.assert_any_discovery(NEVER_GIVES_UP);
+}
+
+/// A log without its head cannot make a claimant register a name twice, because the number that it
+/// wants is taken. But whoever only reads the log does not see a table that is registered.
+#[test]
+fn step_with_a_store_that_hides_the_head_breaks_only_what_is_read() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail), ("logs", Zail), ("blocks", Zail)],
+        faults: 1,
+        crashes: 0,
+        store: Promises {
+            lists_head: false,
+            ..KEPT
+        },
+    };
+
+    //* When
+    let checker = explore(world);
+
+    //* Then
+    for kept in [NAMES, GROUPS, DENSE, TOLD, NEVER_GIVES_UP] {
+        checker.assert_no_discovery(kept);
+    }
+    checker.assert_any_discovery(FRESH);
+}
+
+#[test]
+#[ignore = "large bound"]
+fn step_with_a_store_that_misses_entries_and_hides_the_head_registers_each_name_once() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail), ("logs", Zail), ("blocks", Zail)],
+        faults: 1,
+        crashes: 1,
+        store: Promises {
+            finds_entries: false,
+            lists_head: false,
+            ..KEPT
+        },
+    };
+
+    //* When
+    let checker = explore(world);
+
+    //* Then
+    for kept in [NAMES, GROUPS, DENSE, TOLD, FAILS_UNRESOLVED] {
+        checker.assert_no_discovery(kept);
+    }
+    for broken in [NEVER_GIVES_UP, FRESH] {
+        checker.assert_any_discovery(broken);
+    }
+}
+
+#[test]
+fn step_with_own_late_publish_in_the_way_finds_its_own_entry() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail)],
+        faults: 1,
+        crashes: 0,
+        store: KEPT,
+    };
+    let happenings = [
+        Happening::Perform(0), // reads the log
+        Happening::Delay(0),   // its publish is in flight
+        Happening::Perform(0), // reads back, finds none
+        Happening::Land(0),
+        Happening::Perform(0), // publishes again, refused
+        Happening::Perform(0), // reads back its own entry
+    ];
+
+    //* When
+    let state = follow(&world, &happenings);
+
+    //* Then
+    let own = &state.places[0];
+    assert_eq!(own.action, Action::Done(own.wanted.group));
+    assert_eq!(
+        state.tables(),
+        slice::from_ref(&own.wanted),
+        "one entry is written"
+    );
+}
+
+#[test]
+fn step_with_a_publish_landing_after_a_crash_takes_the_group_of_the_lost_claimant() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail)],
+        faults: 0,
+        crashes: 1,
+        store: KEPT,
+    };
+    let lost = Place::new(world.wants[0], 1).wanted;
+    let happenings = [
+        Happening::Perform(0), // reads the log
+        Happening::Crash(0),   // its publish is in flight
+        Happening::Perform(0), // the next one reads the log
+        Happening::Land(0),
+        Happening::Perform(0), // publishes, refused
+        Happening::Perform(0), // reads back the entry of the lost one
+        Happening::Perform(0), // reads the log, finds the name
+    ];
+
+    //* When
+    let state = follow(&world, &happenings);
+
+    //* Then
+    assert_eq!(state.places[0].action, Action::Done(lost.group));
+    assert_eq!(state.tables(), [lost], "one entry should be written");
+}
+
+#[test]
+fn step_with_a_publish_of_a_lost_claimant_after_the_next_changes_nothing() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail)],
+        faults: 0,
+        crashes: 1,
+        store: KEPT,
+    };
+    let happenings = [
+        Happening::Perform(0), // reads the log
+        Happening::Crash(0),   // its publish is in flight
+        Happening::Perform(0), // the next one reads the log
+        Happening::Perform(0), // publishes
+        Happening::Land(0),    // refused
+    ];
+
+    //* When
+    let state = follow(&world, &happenings);
+
+    //* Then
+    let next = &state.places[0];
+    assert!(state.late.is_empty(), "the publish should have landed");
+    assert_eq!(next.action, Action::Done(next.wanted.group));
+    assert_eq!(
+        state.tables(),
+        slice::from_ref(&next.wanted),
+        "its entry stays"
+    );
+}
+
+#[test]
+fn step_with_own_entry_missed_once_finds_it_after_a_refused_publish() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail)],
+        faults: 1,
+        crashes: 0,
+        store: Promises {
+            finds_entries: false,
+            ..KEPT
+        },
+    };
+    let happenings = [
+        Happening::Perform(0),   // reads the log
+        Happening::LoseReply(0), // its entry is written
+        Happening::MissEntry(0),
+        Happening::Perform(0), // publishes again, refused
+        Happening::Perform(0), // reads back its own entry
+    ];
+
+    //* When
+    let state = follow(&world, &happenings);
+
+    //* Then
+    let own = &state.places[0];
+    assert_eq!(own.action, Action::Done(own.wanted.group));
+    assert_eq!(
+        state.tables(),
+        slice::from_ref(&own.wanted),
+        "one entry is written"
+    );
+}
+
+#[test]
+fn step_with_the_entry_of_its_name_hidden_reads_the_log_again() {
+    //* Given
+    let world = World {
+        wants: vec![("logs", Zail), ("logs", Zail)],
+        faults: 0,
+        crashes: 0,
+        store: Promises {
+            lists_head: false,
+            ..KEPT
+        },
+    };
+    let happenings = [
+        Happening::Perform(0),                      // reads the log
+        Happening::Perform(0),                      // publishes
+        Happening::HideHead { number: 1, head: 0 }, // reads an empty log
+        Happening::Perform(1),                      // publishes, refused
+        Happening::Perform(1),                      // reads back the entry of the other
+        Happening::Perform(1),                      // reads the log, finds the name
+    ];
+
+    //* When
+    let state = follow(&world, &happenings);
+
+    //* Then
+    let first = &state.places[0].wanted;
+    assert!(state.read_stale_log, "the first log should lack the table");
+    assert_eq!(state.places[1].action, Action::Done(first.group));
+    assert_eq!(
+        state.tables(),
+        slice::from_ref(first),
+        "one entry is written"
+    );
 }

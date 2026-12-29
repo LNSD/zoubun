@@ -4671,7 +4671,6 @@ dependencies = [
  "bytes",
  "futures",
  "object_store",
- "quint-connect",
  "serde",
  "serde_json",
  "stateright",

@@ -122,7 +122,6 @@ test-doc *EXTRA_FLAGS:
     RUSTC_BOOTSTRAP=1 cargo test --doc --target-dir target/doctest {{EXTRA_FLAGS}} --workspace --all-features
 
 FILE_STORE_SPECS := "crates/zoubun-file-store/specs"
-TABLE_MANAGER_SPECS := "crates/zoubun-table-manager/specs"
 ZAIL_SPECS := "crates/zoubun-table-zail/specs"
 
 # Check the Quint specifications and replay their traces (needs `nix develop .#quint`)
@@ -139,12 +138,6 @@ check-spec:
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_consistent_list
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_distinct_versions
     quint run {{FILE_STORE_SPECS}}/file_store_test.qnt --main file_store_test --step weightedStep --seed 28 --max-samples 1000 --max-steps 40
-    quint typecheck {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt
-    quint test {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt --main table_manager_test --max-samples 100
-    quint test {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt --main without_atomic_create --max-samples 100
-    quint test {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt --main without_consistent_read --max-samples 100
-    quint test {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt --main without_consistent_list --max-samples 100
-    quint run {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt --main table_manager_test --step weightedStep --invariants namesAreUnique groupsAreUnique toldIsRegistered --seed 34 --max-samples 1000 --max-steps 40
     quint typecheck {{ZAIL_SPECS}}/zail_test.qnt
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main zail_test --max-samples 100
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_atomic_create --max-samples 100

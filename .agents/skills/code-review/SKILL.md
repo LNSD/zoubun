@@ -88,6 +88,7 @@ Evaluate test coverage and quality:
 - Integration tests that should be unit tests (or vice versa)
 - Changes to existing tests that weaken assertions
 - Changes to tests that are actually a symptom of breaking changes to user-visible behaviour
+- A Quint specification that is new, changed or questioned: apply the checklist in `/code-test` under "Quint Specifications", and report whether to write, retain, reduce or remove it. Never ask for one because a protocol has only a Rust model check
 - Tests that require external environment variables (e.g., API keys, RPC URLs) to run must be added to the omit list in the `[profile.local]` section of `.config/nextest.toml` so they are excluded from local test runs
 
 ### 8. Performance

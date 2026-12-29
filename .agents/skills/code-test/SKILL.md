@@ -1,6 +1,6 @@
 ---
 name: code-test
-description: Run targeted tests after format/check/clippy are green. Defaults to per-crate unit tests; escalates tier (integration/e2e) or scope (workspace) only on explicit signals. The e2e tier spawns Anvil and runs in the `e2e` Nix shell, which provides it.
+description: Run targeted tests after format/check/clippy are green. Defaults to per-crate unit tests; escalates tier (integration/e2e) or scope (workspace) only on explicit signals. The e2e tier spawns Anvil and runs in the `e2e` Nix shell, which provides it. Also use to decide whether to write, retain, reduce or remove a Quint specification, or to weigh what a scenario, sample, replay or model check shows.
 allowed-tools: Bash(just test:*) Bash(just test-unit:*) Bash(just test-it:*) Bash(just test-e2e:*) Bash(just test-doc:*) Bash(cargo nextest run:*) Bash(cargo nextest list:*) Bash(nix develop .#e2e -c just test:*) Bash(nix develop -c just test-unit:*) Bash(nix develop -c just test-it:*) Bash(nix develop -c just test-doc:*) Bash(nix develop .#e2e -c just test-e2e:*) Bash(nix develop -c cargo nextest run:*) Bash(nix develop -c cargo nextest list:*)
 ---
 
@@ -58,6 +58,18 @@ rather than reporting a pass.
 Tier boundaries are declared in `.config/nextest.toml`; the tiers themselves are documented in
 `docs/code/test-organization.md`.
 
+## Quint Specifications
+
+Use this checklist to decide whether to write, retain, reduce or remove a Quint specification. `docs/code/quint-spec.md` says when one is owed.
+
+- [ ] **What design question are we answering?**
+- [ ] **What assumptions does the answer depend on?**
+- [ ] **What observable property would a wrong design violate?**
+- [ ] **Can we demonstrate the violation by weakening an assumption or removing a rule?**
+- [ ] **What evidence does Quint provide beyond our Rust verification?**
+
+Before deciding, read [references/quint-evidence.md](references/quint-evidence.md): how to answer each question, one trace worked through, and what each kind of check shows.
+
 ## Anti-patterns
 
 - Running tests before `/code-check` is green.
@@ -65,6 +77,7 @@ Tier boundaries are declared in `.config/nextest.toml`; the tiers themselves are
 - Reporting the e2e tier as passing when it ran without `anvil`.
 - Using `cargo test` — always `cargo nextest run` or a justfile wrapper. For doctests that wrapper is `just test-doc`.
 - Filtering on an `it_*` name under the `unit` profile — the profile excludes it, so nothing runs.
+- Reporting more than a check showed, such as a sampled run as exhaustive. See [references/quint-evidence.md](references/quint-evidence.md).
 - Skipping tests on a behavior change (docs/comments-only is the only acceptable skip).
 
 ## Pre-approved commands

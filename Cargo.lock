@@ -4690,9 +4690,6 @@ dependencies = [
 name = "zoubun-table-mast"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "quint-connect",
- "serde",
  "stateright",
  "thiserror",
  "tokio",

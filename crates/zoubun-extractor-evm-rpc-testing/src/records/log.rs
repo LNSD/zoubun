@@ -15,10 +15,10 @@ use zoubun_schema::{
 /// An event that a contract emitted.
 #[derive(Debug, Clone, PartialEq, typed_arrow::Record)]
 pub struct Log {
-    /// The hash of the block that holds the log.
-    pub block_hash: BlockHash,
-    /// The height of that block.
+    /// The height of the block that holds the log.
     pub block_num: BlockNum,
+    /// The hash of that block.
+    pub block_hash: BlockHash,
     /// When that block was produced.
     pub timestamp: Timestamp,
     /// The hash of the transaction that emitted the log.

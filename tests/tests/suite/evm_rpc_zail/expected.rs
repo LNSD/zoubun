@@ -86,7 +86,7 @@ async fn block_at(anvil: &Anvil, number: u64) -> ExpectedBlock {
     ExpectedBlock {
         id: BlockId {
             number,
-            hash: header.hash.to_string(),
+            hash: header.block_hash.to_string(),
         },
         blocks: rows(&to_batch(vec![header])),
         transactions: rows(&to_batch(transactions)),
@@ -99,8 +99,8 @@ fn header(raw: &Value) -> Block {
     let timestamp = Timestamp::from_block_secs(number(&raw["timestamp"]), block_num);
     Block {
         block_num,
+        block_hash: fixed(&raw["hash"]),
         timestamp: timestamp.expect("the time should be in range"),
-        hash: fixed(&raw["hash"]),
         parent_hash: fixed(&raw["parentHash"]),
         ommers_hash: fixed(&raw["sha3Uncles"]),
         miner: fixed(&raw["miner"]),
@@ -121,6 +121,9 @@ fn header(raw: &Value) -> Block {
         excess_blob_gas: present(&raw["excessBlobGas"], number),
         parent_beacon_root: present(&raw["parentBeaconBlockRoot"], fixed),
         requests_hash: present(&raw["requestsHash"], fixed),
+        size: present(&raw["size"], number),
+        ommers: list(&raw["uncles"]).iter().map(fixed).collect(),
+        tx_count: u32::try_from(list(&raw["transactions"]).len()).expect("a block should be small"),
     }
 }
 
@@ -129,8 +132,8 @@ fn transaction(block: &Block, raw: &Value, receipt: &Value) -> Transaction {
     let v = number(&raw["v"]);
     let parity = if v > 1 { (v - 35) % 2 } else { v };
     Transaction {
-        block_hash: block.hash,
         block_num: block.block_num,
+        block_hash: block.block_hash,
         timestamp: block.timestamp,
         tx_index: index(&raw["transactionIndex"]),
         tx_hash: fixed(&raw["hash"]),
@@ -158,6 +161,12 @@ fn transaction(block: &Block, raw: &Value, receipt: &Value) -> Transaction {
         // No transaction of these tests has blobs or delegations.
         blob_versioned_hashes: None,
         authorization_list: None,
+        cumulative_gas_used: number(&receipt["cumulativeGasUsed"]),
+        effective_gas_price: present(&receipt["effectiveGasPrice"], quantity),
+        contract_address: present(&receipt["contractAddress"], fixed),
+        blob_gas_used: present(&receipt["blobGasUsed"], number),
+        // Anvil reports a price for every transaction, also one without blobs.
+        blob_gas_price: present(&receipt["blobGasPrice"], quantity),
     }
 }
 
@@ -173,8 +182,8 @@ fn log(block: &Block, raw: &Value) -> Log {
     let topics = list(&raw["topics"]);
     let topic = |place: usize| topics.get(place).map(fixed);
     Log {
-        block_hash: fixed(&raw["blockHash"]),
         block_num: BlockNum::new(number(&raw["blockNumber"])),
+        block_hash: fixed(&raw["blockHash"]),
         timestamp: block.timestamp,
         tx_hash: fixed(&raw["transactionHash"]),
         tx_index: index(&raw["transactionIndex"]),

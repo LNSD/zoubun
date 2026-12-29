@@ -1,31 +1,39 @@
-//! The fields of a block: one row, from its header.
+//! The fields of a block: one row.
 
-use zoubun_schema::block::{
-    Address,
-    BlockHash,
-    BlockNum,
-    Digest,
-    Timestamp,
+use zoubun_schema::{
+    block::{
+        Address,
+        BlockHash,
+        BlockNum,
+        Digest,
+        Timestamp,
+    },
+    typed_arrow::List,
 };
 
 use super::field::{
     Field,
+    list,
     nullable,
     optional_quantity,
     quantity,
     required,
+    shared,
     timestamp,
 };
 use crate::{
     decode::Extracted,
     numeric::Quantity,
-    wire::RawHeader,
+    wire::{
+        RawHeader,
+        RawTransactions,
+    },
 };
 
-pub static BLOCK: [Field; 23] = [
-    required!("block_num": BlockNum, GetBlock, headers, |block| Ok(block.link().number)),
-    required!("timestamp": Timestamp, GetBlock, headers, timestamp),
-    required!("hash": BlockHash, GetBlock, headers, |block| Ok(block.link().hash)),
+pub static BLOCK: [Field; 26] = [
+    shared!(block_num: BlockNum, headers, |block| Ok(block.link().number)),
+    shared!(block_hash: BlockHash, headers, |block| Ok(block.link().hash)),
+    shared!(timestamp: Timestamp, headers, timestamp),
     required!("parent_hash": BlockHash, GetBlock, headers, |block| Ok(block.link().parent_hash)),
     required!("ommers_hash": Digest, GetBlock, headers, |block| Ok(block.sha3_uncles.0)),
     required!("miner": Address, GetBlock, headers, |block| Ok(block.miner.0)),
@@ -64,8 +72,24 @@ pub static BLOCK: [Field; 23] = [
     nullable!("requests_hash": Digest, GetBlock, headers, |block| {
         Ok(block.requests_hash.map(|hash| hash.0))
     }),
+    nullable!("size": u64, GetBlock, headers, |block| Ok(block.size.map(|size| size.0))),
+    required!("ommers": List<BlockHash>, GetBlock, headers, |block| Ok(list(&block.uncles))),
+    required!("tx_count": u32, GetBlock, blocks, |block| Ok(tx_count(&block.transactions))),
 ];
 
 fn headers(block: &Extracted) -> impl Iterator<Item = &RawHeader> {
     std::iter::once(&block.header)
+}
+
+fn blocks(block: &Extracted) -> impl Iterator<Item = &Extracted> {
+    std::iter::once(block)
+}
+
+fn tx_count(transactions: &RawTransactions) -> u32 {
+    let count = match transactions {
+        RawTransactions::Whole(whole) => whole.len(),
+        RawTransactions::Hashes(hashes) => hashes.len(),
+    };
+    // SAFETY: a hash is 66 characters of the reply, so 2^32 of them are past 280 GB.
+    u32::try_from(count).expect("a reply should have less than 2^32 transactions")
 }

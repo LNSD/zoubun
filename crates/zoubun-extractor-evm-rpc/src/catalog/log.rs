@@ -14,6 +14,7 @@ use super::field::{
     Field,
     nullable,
     required,
+    shared,
     timestamp,
 };
 use crate::{
@@ -25,9 +26,9 @@ use crate::{
 };
 
 pub static LOG: [Field; 12] = [
-    required!("block_hash": BlockHash, GetBlock, logs, |log| Ok(log.header.link().hash)),
-    required!("block_num": BlockNum, GetBlock, logs, |log| Ok(log.header.link().number)),
-    required!("timestamp": Timestamp, GetBlock, logs, |log| timestamp(log.header)),
+    shared!(block_num: BlockNum, logs, |log| Ok(log.header.link().number)),
+    shared!(block_hash: BlockHash, logs, |log| Ok(log.header.link().hash)),
+    shared!(timestamp: Timestamp, logs, |log| timestamp(log.header)),
     required!("tx_hash": TxHash, GetReceipts, logs, |log| Ok(log.raw.transaction_hash.0)),
     required!("tx_index": u32, GetReceipts, logs, |log| Ok(log.tx_index)),
     required!("log_index": u32, GetReceipts, logs, |log| Ok(log.log_index)),

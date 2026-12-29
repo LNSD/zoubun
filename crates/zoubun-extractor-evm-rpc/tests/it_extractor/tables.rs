@@ -38,26 +38,37 @@ fn asked_for_receipts(world: &World) -> bool {
     asked.iter().any(|ask| matches!(ask, Ask::Receipts(_)))
 }
 
-/// Few columns of each kind, some in another order than the default one. The rows of the last one do
-/// not tell a block from the one that replaces it.
+/// Few columns of each kind, some in another order than the default one. The last one has only those
+/// that every table has.
 fn narrow() -> Vec<TableConfig> {
     vec![
         with_columns(
             "headers",
             RowKind::Block,
-            &["gas_used", "timestamp", "hash", "block_num"],
+            &["block_num", "block_hash", "timestamp", "gas_used", "miner"],
         ),
         with_columns(
             "outcomes",
             RowKind::Transaction,
-            &["status", "gas_used", "block_num", "tx_hash", "timestamp"],
+            &[
+                "block_num",
+                "block_hash",
+                "timestamp",
+                "cumulative_gas_used",
+                "gas_used",
+                "tx_hash",
+            ],
         ),
         with_columns(
             "events",
             RowKind::Log,
-            &["timestamp", "data", "topic1", "block_num"],
+            &["block_num", "block_hash", "timestamp", "data", "topic1"],
         ),
-        with_columns("heights", RowKind::Log, &["block_num", "timestamp"]),
+        with_columns(
+            "heights",
+            RowKind::Log,
+            &["block_num", "block_hash", "timestamp"],
+        ),
     ]
 }
 
@@ -83,7 +94,7 @@ async fn run_with_each_field_alone_stores_the_value_of_that_field() {
                     "{field} should differ from {name}"
                 );
             }
-            let mut columns = vec!["block_num", "timestamp"];
+            let mut columns = vec!["block_num", "block_hash", "timestamp"];
             if !columns.contains(&field.name().as_str()) {
                 columns.push(field.name());
             }
@@ -111,6 +122,42 @@ async fn run_with_columns_in_another_order_stores_exactly_those() {
 
     //* Then
     world.assert_equals_chain().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_with_default_tables_records_the_bounds_of_number_and_time() {
+    //* Given
+    let world = World::new(&[1, 1, 1]);
+
+    //* When
+    world.run_to_head().await;
+
+    //* Then
+    // The first block has no transaction, so only `blocks` has a row for it.
+    for (table, first) in world.config.tables.iter().zip([0, 1, 1]) {
+        let files = world.bounds(table).await;
+        for (column, lowest, highest) in [
+            ("block_num", first, 3),
+            ("timestamp", nanos(first), nanos(3)),
+        ] {
+            let ranges = files.iter().map(|bounds| {
+                let range = bounds.get(column).and_then(|bounds| bounds.range);
+                range.unwrap_or_else(|| panic!("{} should have bounds of {column}", table.name))
+            });
+            let (lows, highs): (Vec<_>, Vec<_>) = ranges.unzip();
+            assert_eq!(
+                (lows.into_iter().min(), highs.into_iter().max()),
+                (Some(lowest), Some(highest)),
+                "for {column} of {}",
+                table.name
+            );
+        }
+    }
+}
+
+/// The time of a block of the scripted chain.
+fn nanos(number: i128) -> i128 {
+    (1_700_000_000 + number * 12) * 1_000_000_000
 }
 
 #[tokio::test(start_paused = true)]
@@ -162,7 +209,8 @@ async fn run_with_a_schema_that_the_catalog_cannot_serve_asks_for_nothing() {
             .clone()
     };
     let number = || Field::new("block_num", DataType::UInt64, false);
-    let with = |field| vec![number(), time(), field];
+    let hash = || Field::new("block_hash", DataType::FixedSizeBinary(32), false);
+    let with = |field| vec![number(), hash(), time(), field];
     let cases = [
         (with(Field::new("gas", DataType::UInt64, false)), "'gas'"),
         // A field of a transaction, and not of a block.
@@ -191,8 +239,20 @@ async fn run_with_a_schema_that_the_catalog_cannot_serve_asks_for_nothing() {
             with(Field::new("_weight", DataType::Int64, false)),
             "'_weight'",
         ),
-        (vec![time()], "'block_num'"),
-        (vec![number()], "'timestamp'"),
+        (vec![hash(), time()], "1 of table wrong must be 'block_num'"),
+        (
+            vec![number(), time()],
+            "2 of table wrong must be 'block_hash'",
+        ),
+        (
+            vec![number(), hash()],
+            "3 of table wrong must be 'timestamp'",
+        ),
+        // All are there, in another order.
+        (
+            vec![hash(), number(), time()],
+            "1 of table wrong must be 'block_num'",
+        ),
         (vec![], "no column"),
     ];
     for (fields, column) in cases {
@@ -255,9 +315,9 @@ async fn run_with_tables_that_need_no_receipts_does_not_ask_for_them() {
     let blocks = with_columns(
         "some",
         RowKind::Block,
-        &["block_num", "timestamp", "gas_used"],
+        &["block_num", "block_hash", "timestamp", "gas_used"],
     );
-    let transactions = ["block_num", "timestamp", "from", "value"];
+    let transactions = ["block_num", "block_hash", "timestamp", "from", "value"];
     let transactions = with_columns("some", RowKind::Transaction, &transactions);
     for (table, whole) in [(blocks, false), (transactions, true)] {
         //* Given
@@ -281,8 +341,8 @@ async fn run_with_tables_that_need_no_receipts_does_not_ask_for_them() {
 
 #[tokio::test(start_paused = true)]
 async fn run_with_several_blocks_per_request_and_no_receipts_stores_each_block() {
-    let blocks = ["block_num", "timestamp", "hash", "gas_used"];
-    let transactions = ["block_num", "timestamp", "tx_hash", "value"];
+    let blocks = ["block_num", "block_hash", "timestamp", "gas_used"];
+    let transactions = ["block_num", "block_hash", "timestamp", "tx_hash", "value"];
     let cases = [
         with_columns("some", RowKind::Block, &blocks),
         with_columns("some", RowKind::Transaction, &transactions),
@@ -309,10 +369,10 @@ async fn run_with_several_blocks_per_request_and_no_receipts_stores_each_block()
 }
 
 #[tokio::test(start_paused = true)]
-async fn run_with_logs_of_two_columns_reads_receipts_of_another_block_again() {
+async fn run_with_logs_of_few_columns_reads_receipts_of_another_block_again() {
     //* Given
     let mut world = World::new(&[1, 2, 3]);
-    let columns = ["block_num", "timestamp"];
+    let columns = ["block_num", "block_hash", "timestamp"];
     world.config.tables = vec![with_columns("heights", RowKind::Log, &columns)];
     world.node.fail(Ask::Receipts(2), 2, Fault::OtherReceipts);
 
@@ -336,7 +396,7 @@ async fn run_with_another_schema_than_the_stored_one_leaves_the_table() {
     let mut world = World::new(&[1, 2]);
     world.run_to_head().await;
     let before = world.read_all().await;
-    let columns = ["block_num", "timestamp", "address"];
+    let columns = ["block_num", "block_hash", "timestamp", "address"];
     world.config.tables[2] = with_columns("logs", RowKind::Log, &columns);
 
     //* When

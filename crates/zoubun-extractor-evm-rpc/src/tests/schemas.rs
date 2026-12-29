@@ -25,8 +25,8 @@ fn schema_with_block_returns_the_blocks_table() {
     //* Given
     let expected = Schema::new(vec![
         Field::new("block_num", DataType::UInt64, false),
+        Field::new("block_hash", HASH, false),
         Field::new("timestamp", utc_nanos(), false),
-        Field::new("hash", HASH, false),
         Field::new("parent_hash", HASH, false),
         Field::new("ommers_hash", HASH, false),
         Field::new("miner", ADDRESS, false),
@@ -47,6 +47,9 @@ fn schema_with_block_returns_the_blocks_table() {
         Field::new("excess_blob_gas", DataType::UInt64, true),
         Field::new("parent_beacon_root", HASH, true),
         Field::new("requests_hash", HASH, true),
+        Field::new("size", DataType::UInt64, true),
+        Field::new("ommers", list(HASH), false),
+        Field::new("tx_count", DataType::UInt32, false),
     ]);
 
     //* When
@@ -78,8 +81,8 @@ fn schema_with_transaction_returns_the_transactions_table() {
         .into(),
     ));
     let expected = Schema::new(vec![
-        Field::new("block_hash", HASH, false),
         Field::new("block_num", DataType::UInt64, false),
+        Field::new("block_hash", HASH, false),
         Field::new("timestamp", utc_nanos(), false),
         Field::new("tx_index", DataType::UInt32, false),
         Field::new("tx_hash", HASH, false),
@@ -104,6 +107,11 @@ fn schema_with_transaction_returns_the_transactions_table() {
         Field::new("access_list", access_list, true),
         Field::new("blob_versioned_hashes", list(HASH), true),
         Field::new("authorization_list", authorization_list, true),
+        Field::new("cumulative_gas_used", DataType::UInt64, false),
+        Field::new("effective_gas_price", QUANTITY, true),
+        Field::new("contract_address", ADDRESS, true),
+        Field::new("blob_gas_used", DataType::UInt64, true),
+        Field::new("blob_gas_price", QUANTITY, true),
     ]);
 
     //* When
@@ -120,8 +128,8 @@ fn schema_with_transaction_returns_the_transactions_table() {
 fn schema_with_log_returns_the_logs_table() {
     //* Given
     let expected = Schema::new(vec![
-        Field::new("block_hash", HASH, false),
         Field::new("block_num", DataType::UInt64, false),
+        Field::new("block_hash", HASH, false),
         Field::new("timestamp", utc_nanos(), false),
         Field::new("tx_hash", HASH, false),
         Field::new("tx_index", DataType::UInt32, false),

@@ -12,6 +12,7 @@ use arrow_schema::{
 };
 use zoubun_schema::{
     block::{
+        block_hash,
         block_num,
         timestamp,
     },
@@ -38,7 +39,10 @@ use crate::{
     },
 };
 
-/// The columns that every table has, because its files keep their bounds.
+/// The columns that every table begins with, in this order. The bounded ones are among them.
+const SHARED: [&str; 3] = [block_num::NAME, block_hash::NAME, timestamp::NAME];
+
+/// The columns whose bounds the files of every table keep.
 const BOUNDED: [&str; 2] = [block_num::NAME, timestamp::NAME];
 
 /// The pipeline of one run. It does not change while it runs.
@@ -137,10 +141,14 @@ impl TablePlan {
             }
             columns.push(field);
         }
-        let has = |name: &&str| columns.iter().any(|field| field.name == *name);
-        if let Some(column) = BOUNDED.into_iter().find(|name| !has(name)) {
-            let table = table();
-            return Err(PlanError::MissingColumn { table, column });
+        for (place, column) in SHARED.into_iter().enumerate() {
+            if columns.get(place).is_none_or(|field| field.name != column) {
+                return Err(PlanError::SharedColumn {
+                    table: table(),
+                    column,
+                    place: place + 1,
+                });
+            }
         }
         Ok(Self {
             name: name.clone(),
@@ -247,12 +255,16 @@ pub enum PlanError {
         expected: bool,
     },
 
-    /// A column that every table needs is not there
-    #[error("table {table} has no column '{column}', which every table needs")]
-    MissingColumn {
+    /// The schema does not begin with the columns that all tables share
+    ///
+    /// Occurs when one of them is missing, and when it is at another place.
+    #[error("column {place} of table {table} must be '{column}', as in every table")]
+    SharedColumn {
         /// The table
         table: TableName,
-        /// The column
+        /// The column that belongs there
         column: &'static str,
+        /// Its place in the schema, from 1
+        place: usize,
     },
 }

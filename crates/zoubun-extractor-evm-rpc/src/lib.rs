@@ -9,7 +9,8 @@
 //!
 //! A [`TableConfig`] is a name, a [kind of row](RowKind) and an Arrow schema. Each column of the schema
 //! names one of the [fields](#the-fields) below and is filled with it. [`RowKind::schema`] has all of
-//! them, and a schema with fewer, or in another order, makes a smaller table:
+//! them, and a schema with fewer makes a smaller table. Every schema begins with `block_num`,
+//! `block_hash` and `timestamp`, and the order of the other columns is free:
 //!
 //! ```
 //! use zoubun_extractor_evm_rpc::{
@@ -18,7 +19,8 @@
 //! };
 //!
 //! let all = RowKind::Log.schema();
-//! let columns = ["block_num", "timestamp", "address", "topic0"].map(|name| all.index_of(name));
+//! let columns = ["block_num", "block_hash", "timestamp", "address", "topic0"];
+//! let columns = columns.map(|name| all.index_of(name));
 //! let columns = columns.into_iter().collect::<Result<Vec<_>, _>>()?;
 //! let events = TableConfig {
 //!     name: "events".parse()?,
@@ -30,8 +32,8 @@
 //!
 //! The configuration is turned into one plan at the start, which is logged and does not change. It has
 //! the calls to make for a block and the conversions of each table. A call that no table needs is not
-//! sent. A schema that names no field, or gives it another type or nullability, stops the start with a
-//! [`PlanError`] before anything is sent or stored.
+//! sent. A schema that names no field, gives it another type or nullability, or begins with other
+//! columns stops the start with a [`PlanError`] before anything is sent or stored.
 //!
 //! What a node sends is checked in the same way whatever the columns are: the parts of a block have to
 //! agree with each other. Only a value that no column can hold depends on them. It stops the run if a

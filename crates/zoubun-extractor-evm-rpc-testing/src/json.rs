@@ -23,9 +23,10 @@ pub fn block(rows: &BlockRows, whole_transactions: bool) -> Value {
             true => transaction(row),
             false => json!(row.tx_hash.to_string()),
         });
+    let uncles = header.ommers.values().iter().map(ToString::to_string);
     json!({
         "number": number(header.block_num.get()),
-        "hash": header.hash.to_string(),
+        "hash": header.block_hash.to_string(),
         "parentHash": header.parent_hash.to_string(),
         "timestamp": number(header.timestamp.as_unix_nanos() as u64 / 1_000_000_000),
         "sha3Uncles": header.ommers_hash.to_string(),
@@ -48,8 +49,8 @@ pub fn block(rows: &BlockRows, whole_transactions: bool) -> Value {
         "excessBlobGas": header.excess_blob_gas.map(number),
         "parentBeaconBlockRoot": header.parent_beacon_root.map(|root| root.to_string()),
         "requestsHash": header.requests_hash.map(|hash| hash.to_string()),
-        "size": "0x220",
-        "uncles": [],
+        "size": header.size.map(number),
+        "uncles": uncles.collect::<Vec<_>>(),
         "transactions": transactions.collect::<Vec<_>>(),
     })
 }
@@ -156,6 +157,8 @@ pub fn receipts(rows: &BlockRows) -> Vec<Value> {
             "transactionHash": row.tx_hash.to_string(),
             "transactionIndex": number(row.tx_index.into()),
             "gasUsed": number(row.gas_used),
+            "cumulativeGasUsed": number(row.cumulative_gas_used),
+            "contractAddress": row.contract_address.map(|address| address.to_string()),
             "logs": logs.collect::<Vec<_>>(),
         });
         if let Some(status) = row.status {
@@ -163,6 +166,15 @@ pub fn receipts(rows: &BlockRows) -> Vec<Value> {
         }
         if let Some(root) = row.state_root {
             json["root"] = json!(root.to_string());
+        }
+        if let Some(price) = row.effective_gas_price {
+            json["effectiveGasPrice"] = json!(quantity(price));
+        }
+        if let Some(gas) = row.blob_gas_used {
+            json["blobGasUsed"] = json!(number(gas));
+        }
+        if let Some(price) = row.blob_gas_price {
+            json["blobGasPrice"] = json!(quantity(price));
         }
         json
     };

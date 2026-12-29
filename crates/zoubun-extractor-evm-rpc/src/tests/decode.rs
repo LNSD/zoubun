@@ -1,14 +1,21 @@
 //! What of a node's JSON is refused, and for which reason.
 
 use arrow_array::{
+    RecordBatch,
     cast::AsArray as _,
-    types::Int32Type,
+    types::{
+        Decimal128Type,
+        Int32Type,
+        UInt32Type,
+        UInt64Type,
+    },
 };
 use serde_json::{
     Value,
     json,
 };
 use zoubun_schema::block::{
+    Address,
     BlockHash,
     TxHash,
 };
@@ -22,7 +29,10 @@ use crate::{
         match_transactions,
     },
     plan::Plan,
-    table::RowKind,
+    table::{
+        RowKind,
+        TableConfig,
+    },
     wire::{
         RawBlock,
         RawReceipt,
@@ -62,6 +72,9 @@ fn receipts() -> Value {
             "transactionHash": hex(TRANSACTIONS[index]),
             "transactionIndex": number(index),
             "gasUsed": "0x5208",
+            "cumulativeGasUsed": "0x5208",
+            "effectiveGasPrice": "0x1",
+            "blobGasPrice": "0x1",
             "status": "0x1",
             "logs": logs,
         })
@@ -116,6 +129,7 @@ fn block_json() -> Value {
         "extraData": "0x",
         "mixHash": hash,
         "nonce": "0x0",
+        "uncles": [],
         "transactions": transactions(),
     })
 }
@@ -287,8 +301,22 @@ fn rows_with_a_value_that_no_column_holds_fails_only_for_its_field() {
             transaction,
             "gas_price",
             "/block/transactions/1/gasPrice",
-            too_many_digits,
+            too_many_digits.clone(),
             "'gasPrice' is out",
+        ),
+        (
+            transaction,
+            "effective_gas_price",
+            "/receipts/1/effectiveGasPrice",
+            too_many_digits.clone(),
+            "'effectiveGasPrice' is out",
+        ),
+        (
+            transaction,
+            "blob_gas_price",
+            "/receipts/1/blobGasPrice",
+            too_many_digits,
+            "'blobGasPrice' is out",
         ),
         (
             transaction,
@@ -388,8 +416,8 @@ fn rows_with_a_value_that_no_column_holds_fails_only_for_its_field() {
 
         //* When
         let results = [
-            rows(&["block_num", "timestamp", column]),
-            rows(&["block_num", "timestamp"]),
+            rows(&["block_num", "block_hash", "timestamp", column]),
+            rows(&["block_num", "block_hash", "timestamp"]),
         ];
 
         //* Then
@@ -443,7 +471,7 @@ fn rows_with_fields_that_older_nodes_leave_out_reads_type_and_parity() {
         let transactions = RawTransactions::Whole(block.transactions);
         let block = Extracted::new(block.header, transactions, None);
         let block = block.expect("the block should agree");
-        let columns = ["block_num", "timestamp", "type", "v_parity"];
+        let columns = ["block_num", "block_hash", "timestamp", "type", "v_parity"];
         let table = with_columns(RowKind::Transaction, &columns);
         let plan = Plan::new(&[table]).expect("the fields should be known");
 
@@ -452,9 +480,107 @@ fn rows_with_fields_that_older_nodes_leave_out_reads_type_and_parity() {
 
         //* Then
         let rows = rows.of(0).rows.expect("there should be rows");
-        let types = rows.column(2).as_primitive::<Int32Type>();
+        let types = rows.column(3).as_primitive::<Int32Type>();
         assert_eq!(types.value(1), expected, "without {left_out}");
-        let parity = rows.column(3).as_boolean();
+        let parity = rows.column(4).as_boolean();
         assert!(parity.value(1), "the parity is odd without {left_out}");
+    }
+}
+
+#[test]
+fn rows_with_uncles_a_creation_and_a_blob_reads_each_value_from_its_field() {
+    //* Given
+    let (created, uncles) = ([0xaa; 20], [[0xd1; 32], [0xd2; 32]]);
+    let hash = |bytes| BlockHash::new(bytes).to_string();
+    let mut whole = block_json();
+    whole["size"] = json!("0x2a1");
+    whole["uncles"] = json!([hash(uncles[0]), hash(uncles[1])]);
+    let mut outcomes = receipts();
+    // The first creates a contract, and the second carries a blob.
+    let creation = json!({
+        "gasUsed": "0x65",
+        "cumulativeGasUsed": "0x66",
+        "effectiveGasPrice": "0x67",
+        "contractAddress": Address::new(created).to_string(),
+        "blobGasPrice": null,
+    });
+    let blob = json!({
+        "gasUsed": "0xc9",
+        "cumulativeGasUsed": "0xca",
+        "effectiveGasPrice": null,
+        "contractAddress": null,
+        "blobGasUsed": "0xcb",
+        "blobGasPrice": "0xcc",
+    });
+    for (receipt, set) in [(0, creation), (1, blob)] {
+        let fields = set.as_object().expect("it should be an object").clone();
+        let receipt = outcomes[receipt].as_object_mut();
+        receipt
+            .expect("a receipt should be an object")
+            .extend(fields);
+    }
+    let block: RawBlock<_> = decode(whole);
+    let transactions = RawTransactions::Whole(block.transactions);
+    let block = Extracted::new(block.header, transactions, Some(decode(outcomes)));
+    let block = block.expect("the parts should agree");
+    let prefix = ["block_num", "block_hash", "timestamp"];
+    let table = |name: &str, kind, columns: &[&str]| TableConfig {
+        name: name.parse().expect("the name should be valid"),
+        ..with_columns(kind, &[&prefix[..], columns].concat())
+    };
+    let outcome = [
+        "gas_used",
+        "cumulative_gas_used",
+        "effective_gas_price",
+        "contract_address",
+        "blob_gas_used",
+        "blob_gas_price",
+    ];
+    let tables = [
+        table("blocks", RowKind::Block, &["size", "ommers", "tx_count"]),
+        table("transactions", RowKind::Transaction, &outcome),
+    ];
+    let plan = Plan::new(&tables).expect("the fields should be known");
+
+    //* When
+    let rows = plan.rows(&block).expect("the rows should be made");
+
+    //* Then
+    let blocks = rows.of(0).rows.expect("there should be a block");
+    let transactions = rows.of(1).rows.expect("there should be transactions");
+    assert_eq!(numbers(&blocks, "size"), [Some(0x2a1)]);
+    let ommers = blocks["ommers"].as_list::<i32>().value(0);
+    let ommers = ommers.as_fixed_size_binary().iter().flatten();
+    assert!(
+        ommers.eq(uncles.iter().map(<[u8; 32]>::as_slice)),
+        "both, in order"
+    );
+    let count = blocks["tx_count"].as_primitive::<UInt32Type>().value(0);
+    assert_eq!(count as usize, transactions.num_rows(), "one row for each");
+    let expected = [
+        ("gas_used", [Some(0x65), Some(0xc9)]),
+        ("cumulative_gas_used", [Some(0x66), Some(0xca)]),
+        ("effective_gas_price", [Some(0x67), None]),
+        ("blob_gas_used", [None, Some(0xcb)]),
+        ("blob_gas_price", [None, Some(0xcc)]),
+    ];
+    for (column, values) in expected {
+        assert_eq!(numbers(&transactions, column), values, "for {column}");
+    }
+    let contracts = transactions["contract_address"].as_fixed_size_binary();
+    let contracts: Vec<_> = contracts.iter().collect();
+    assert_eq!(
+        contracts,
+        [Some(created.as_slice()), None],
+        "only one creates"
+    );
+}
+
+/// A column of whole numbers, of either type that holds an amount.
+fn numbers(rows: &RecordBatch, column: &str) -> Vec<Option<i128>> {
+    let column = &rows[column];
+    match column.as_primitive_opt::<UInt64Type>() {
+        Some(numbers) => numbers.iter().map(|value| value.map(i128::from)).collect(),
+        None => column.as_primitive::<Decimal128Type>().iter().collect(),
     }
 }

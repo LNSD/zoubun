@@ -14,6 +14,13 @@
 //! Blocks are asked for by number and never by hash. A node that lacks `eth_getBlockReceipts` cannot
 //! be used.
 //!
+//! # Decoding
+//!
+//! The reply for a block is decoded on a [`DecodePool`], by default the blocking threads of tokio, so
+//! that the threads of the runtime only wait for the node. [`Options::max_decodes`] bounds how many
+//! are decoded at once. A request counts against [`Options::max_requests`] only until its reply is
+//! there. The few links of the head and of what is final are read in place.
+//!
 //! [`HttpTransport`] accepts replies in zstd, Brotli and gzip, and HTTP/2 where TLS offers it.
 //!
 //! # Retries
@@ -27,14 +34,18 @@
 //! twice nor skip one.
 
 pub(crate) mod decode;
+mod pool;
 mod transport;
 pub(crate) mod wire;
 
 use std::{
     num::NonZeroUsize,
-    sync::atomic::{
-        AtomicU64,
-        Ordering,
+    sync::{
+        Arc,
+        atomic::{
+            AtomicU64,
+            Ordering,
+        },
     },
     time::Duration,
 };
@@ -53,9 +64,9 @@ use serde_json::{
     json,
     value::RawValue,
 };
-use tokio::{
-    sync::Semaphore,
-    task::JoinError,
+use tokio::sync::{
+    Semaphore,
+    oneshot,
 };
 use zoubun_schema::block::BlockNum;
 
@@ -63,6 +74,12 @@ pub use self::{
     decode::{
         ContentError,
         Contradiction,
+    },
+    pool::{
+        BlockingPool,
+        Decode,
+        DecodePool,
+        Inline,
     },
     transport::{
         HttpTransport,
@@ -109,19 +126,11 @@ pub struct Options {
     /// Spreads the delays, so that extractors which lost one node at the same time do not come back
     /// at the same time. Give each process a random number. Default 0.
     pub jitter_seed: u64,
-    /// Which threads read the replies. Default [`Decoding::BlockingPool`].
-    pub decoding: Decoding,
-}
-
-/// Where JSON becomes rows. A large block takes a while.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Decoding {
-    /// On the blocking threads of tokio, so that nothing else waits for it.
-    #[default]
-    BlockingPool,
-    /// In the task that needs the rows. For a runtime whose order of events has to repeat, which no
-    /// other thread may then decide.
-    Inline,
+    /// The most replies that are decoded at the same time, over all tables. Default the number of
+    /// cores.
+    pub max_decodes: NonZeroUsize,
+    /// Where they are decoded. Default [`BlockingPool`].
+    pub decode_pool: Arc<dyn DecodePool>,
 }
 
 impl Default for Options {
@@ -131,7 +140,8 @@ impl Default for Options {
             timeout: Duration::from_secs(30),
             retries: 6,
             jitter_seed: 0,
-            decoding: Decoding::default(),
+            max_decodes: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+            decode_pool: Arc::new(BlockingPool),
         }
     }
 }
@@ -142,17 +152,21 @@ pub struct Client<T> {
     transport: T,
     options: Options,
     permits: Semaphore,
+    decodes: Arc<Semaphore>,
     calls: AtomicU64,
 }
 
 impl<T: Transport> Client<T> {
     /// Sends nothing yet.
     pub fn new(transport: T, options: Options) -> Self {
-        let permits = options.max_requests.get().min(Semaphore::MAX_PERMITS);
+        let bounded = |most: NonZeroUsize| most.get().min(Semaphore::MAX_PERMITS);
+        let decodes = Semaphore::new(bounded(options.max_decodes));
+        let permits = Semaphore::new(bounded(options.max_requests));
         Self {
             transport,
             options,
-            permits: Semaphore::new(permits),
+            permits,
+            decodes: Arc::new(decodes),
             calls: AtomicU64::new(0),
         }
     }
@@ -167,7 +181,7 @@ impl<T: Transport> Client<T> {
     pub(crate) async fn chain_id(&self) -> Result<u64, RpcError> {
         let id: Hex<u64> = self
             .retry(|| async {
-                let [id] = self.send([Call::new(CHAIN_ID, json!([]))]).await?;
+                let [id] = self.ask([Call::new(CHAIN_ID, json!([]))]).await?;
                 decode(CHAIN_ID, &id)
             })
             .await?;
@@ -177,7 +191,7 @@ impl<T: Transport> Client<T> {
     /// The newest block.
     pub(crate) async fn latest(&self) -> Result<Link, RpcError> {
         self.retry(|| async {
-            let [latest] = self.send([Call::link("latest")]).await?;
+            let [latest] = self.ask([Call::link("latest")]).await?;
             decode::<RawLink>(GET_BLOCK, &latest).map(Link::from)
         })
         .await
@@ -187,7 +201,7 @@ impl<T: Transport> Client<T> {
     pub(crate) async fn latest_and_finalized(&self) -> Result<(Link, Link), RpcError> {
         self.retry(|| async {
             let calls = [Call::link("latest"), Call::link("finalized")];
-            let [latest, finalized] = self.send(calls).await?;
+            let [latest, finalized] = self.ask(calls).await?;
             let latest = decode::<RawLink>(GET_BLOCK, &latest).map(Link::from)?;
             let finalized = decode::<Option<RawLink>>(GET_BLOCK, &finalized)?;
             let finalized = finalized.map(Link::from);
@@ -217,7 +231,7 @@ impl<T: Transport> Client<T> {
     /// The link of the block at `at`, where the chain is known to have one.
     pub(crate) async fn existing_link(&self, at: BlockNum) -> Result<Link, RpcError> {
         self.retry(|| async move {
-            let [block] = self.send([Call::link(&hex(at))]).await?;
+            let [block] = self.ask([Call::link(&hex(at))]).await?;
             let link = decode::<Option<RawLink>>(GET_BLOCK, &block)?;
             let link = link.ok_or(RpcError::Contradiction(Contradiction::NoBlock(at)))?;
             is_at(at, link.into()).map_err(RpcError::Contradiction)
@@ -225,52 +239,76 @@ impl<T: Transport> Client<T> {
         .await
     }
 
-    /// The answers for the blocks at `numbers`, asked for in one request. Nothing has looked into them
-    /// yet.
-    pub(crate) async fn fetch(&self, numbers: &[BlockNum]) -> Result<Vec<Reply>, RpcError> {
-        self.retry(|| self.try_fetch(numbers)).await
-    }
-
-    /// Reads the answers for the block at `at`, where the chain is known to have one.
-    pub(crate) async fn decode(&self, at: BlockNum, reply: Reply) -> Result<BlockRows, RpcError> {
-        exists(at, self.compute(move || reply.block(at)).await?)
+    /// The blocks at `numbers`, where the chain is known to have them, asked for in one request. One
+    /// that contradicts itself is read again.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there was no reply for them, or none that can be split into its answers.
+    pub(crate) async fn existing_blocks(
+        &self,
+        numbers: &[BlockNum],
+    ) -> Result<ReadBlocks, RpcError> {
+        let decoded = self.retry(|| self.try_blocks(numbers)).await?;
+        let mut read = ReadBlocks {
+            blocks: Vec::with_capacity(numbers.len()),
+            failed: None,
+        };
+        for (at, block) in numbers.iter().zip(decoded) {
+            let block = match block.and_then(|block| exists(*at, block)) {
+                Err(err) if err.is_transient() => self.existing_block(*at).await,
+                block => block,
+            };
+            match block {
+                Ok(block) => read.blocks.push(block),
+                Err(err) => {
+                    read.failed = Some(err);
+                    break;
+                }
+            }
+        }
+        Ok(read)
     }
 
     async fn try_block(&self, at: BlockNum) -> Result<Option<BlockRows>, RpcError> {
-        // One number was asked for, so there is one reply.
-        let Some(reply) = self.try_fetch(&[at]).await?.pop() else {
-            return Ok(None);
-        };
-        self.compute(move || reply.block(at)).await
+        let mut blocks = self.try_blocks(&[at]).await?;
+        // One number was asked for, so there is one block.
+        blocks.pop().unwrap_or(Ok(None))
     }
 
-    async fn try_fetch(&self, numbers: &[BlockNum]) -> Result<Vec<Reply>, RpcError> {
+    /// Asks for the blocks at `numbers` in one request, once, and decodes the reply.
+    async fn try_blocks(&self, numbers: &[BlockNum]) -> Result<Vec<DecodedBlock>, RpcError> {
         let calls = numbers.iter().flat_map(|at| {
             [
                 Call::new(GET_BLOCK, json!([hex(*at), true])),
                 Call::new(GET_RECEIPTS, json!([hex(*at)])),
             ]
         });
-        let mut results = self.send_all(calls.collect()).await?.into_iter();
-        // One result came for each call, so none is left over.
-        let replies = std::iter::from_fn(|| {
-            let (block, receipts) = (results.next()?, results.next()?);
-            Some(Reply { block, receipts })
-        });
-        Ok(replies.collect())
+        let reply = self.send(calls.collect()).await?;
+        let numbers = numbers.to_vec();
+        self.run_on_pool(move || decode_blocks(&reply, &numbers))
+            .await?
     }
 
-    /// Runs work that keeps a thread busy.
-    async fn compute<O: Send + 'static>(
+    /// Runs `work`, which keeps a thread busy, on the pool when it is its turn.
+    async fn run_on_pool<O: Send + 'static>(
         &self,
-        work: impl FnOnce() -> Result<O, RpcError> + Send + 'static,
+        work: impl FnOnce() -> O + Send + 'static,
     ) -> Result<O, RpcError> {
-        match self.options.decoding {
-            Decoding::BlockingPool => tokio::task::spawn_blocking(work)
-                .await
-                .map_err(RpcError::Decoding)?,
-            Decoding::Inline => work(),
-        }
+        // SAFETY: nothing closes the semaphore.
+        let permit = Arc::clone(&self.decodes)
+            .acquire_owned()
+            .await
+            .expect("permits should be open");
+        let (done, decoded) = oneshot::channel();
+        self.options.decode_pool.run(Box::new(move || {
+            let result = work();
+            // Held by the work and not by who waits for it, because it goes on without them.
+            drop(permit);
+            // Whoever asked is gone, and nobody else needs the result.
+            let _ = done.send(result);
+        }));
+        decoded.await.map_err(|_| RpcError::DecodeLost)
     }
 
     /// Runs `attempt` until it succeeds, fails for good, or has failed too often.
@@ -299,40 +337,80 @@ impl<T: Transport> Client<T> {
             .await
     }
 
-    /// As [`send_all`](Self::send_all), for a number of calls that is known.
-    async fn send<const N: usize>(&self, calls: [Call; N]) -> Result<[Box<RawValue>; N], RpcError> {
-        let results = self.send_all(calls.into()).await?;
+    /// Sends a batch of small calls, once, and returns the results in the order of the calls.
+    async fn ask<const N: usize>(&self, calls: [Call; N]) -> Result<[Box<RawValue>; N], RpcError> {
+        let methods = calls.each_ref().map(|call| call.method);
+        let reply = self.send(calls.into()).await?;
         // SAFETY: one result came for each of the `N` calls.
-        Ok(results
+        Ok(results(&reply, &methods)?
             .try_into()
             .expect("there should be a result per call"))
     }
 
-    /// Sends one batch, once, and returns the results in the order of the calls.
-    async fn send_all(&self, calls: Vec<Call>) -> Result<Vec<Box<RawValue>>, RpcError> {
-        let methods: Vec<_> = calls.iter().map(|call| call.method).collect();
+    /// Sends one batch, once, and returns the reply as it came.
+    async fn send(&self, calls: Vec<Call>) -> Result<Bytes, RpcError> {
         let numbered: Vec<_> = (0..)
             .zip(calls)
             .map(|(id, call)| call.numbered(id))
             .collect();
         // SAFETY: the calls hold strings, numbers and booleans, which always serialize.
         let body = serde_json::to_vec(&numbered).expect("a request should serialize");
-        let reply = {
-            // SAFETY: nothing closes the semaphore.
-            let _permit = self
-                .permits
-                .acquire()
-                .await
-                .expect("permits should be open");
-            tokio::time::timeout(self.options.timeout, self.transport.send(Bytes::from(body)))
-                .await
-                .map_err(|_| RpcError::Timeout {
-                    limit: self.options.timeout,
-                })?
-                .map_err(RpcError::Transport)?
-        };
-        self.compute(move || results(&reply, &methods)).await
+        // SAFETY: nothing closes the semaphore.
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .expect("permits should be open");
+        tokio::time::timeout(self.options.timeout, self.transport.send(Bytes::from(body)))
+            .await
+            .map_err(|_| RpcError::Timeout {
+                limit: self.options.timeout,
+            })?
+            .map_err(RpcError::Transport)
     }
+}
+
+/// What was read of the blocks of one request.
+#[derive(Debug)]
+pub(crate) struct ReadBlocks {
+    /// In the order of the chain, up to the end or to the one that failed.
+    pub blocks: Vec<BlockRows>,
+    /// Why the block after them was not read, if one is missing.
+    pub failed: Option<RpcError>,
+}
+
+/// What one reply says of one block: its rows, that the node has no such block, or why it has no rows.
+type DecodedBlock = Result<Option<BlockRows>, RpcError>;
+
+/// All that is done with the reply for the blocks at `numbers`, in their order.
+///
+/// # Errors
+///
+/// Fails if the reply does not have an answer to each call. What is wrong with one block is in its
+/// place, and says nothing about the others.
+fn decode_blocks(reply: &[u8], numbers: &[BlockNum]) -> Result<Vec<DecodedBlock>, RpcError> {
+    let methods = numbers.iter().flat_map(|_| [GET_BLOCK, GET_RECEIPTS]);
+    let results = results(reply, &methods.collect::<Vec<_>>())?;
+    // One result came for each call, so none is left over.
+    let (answers, _) = results.as_chunks();
+    let blocks = numbers.iter().zip(answers);
+    Ok(blocks
+        .map(|(at, [block, receipts])| decode_block(*at, block, receipts))
+        .collect())
+}
+
+fn decode_block(at: BlockNum, block: &RawValue, receipts: &RawValue) -> DecodedBlock {
+    let Some(block) = decode::<Option<RawBlock>>(GET_BLOCK, block)? else {
+        return Ok(None);
+    };
+    is_at(at, block.link()).map_err(RpcError::Contradiction)?;
+    let receipts = decode::<Option<Vec<RawReceipt>>>(GET_RECEIPTS, receipts)?;
+    let receipts = receipts.ok_or(RpcError::Contradiction(Contradiction::NoReceipts(at)))?;
+    let rows = block_rows(block, receipts).map_err(|err| match err {
+        UnusableBlock::Contradiction(err) => RpcError::Contradiction(err),
+        UnusableBlock::Content(err) => RpcError::Content(err),
+    })?;
+    Ok(Some(rows))
 }
 
 /// Splits the reply to a batch into the results of its calls, in the order of `methods`.
@@ -363,30 +441,6 @@ fn results(reply: &[u8], methods: &[&'static str]) -> Result<Vec<Box<RawValue>>,
         }
     });
     results.collect()
-}
-
-/// What a node answered for one block, which nothing has looked into yet.
-#[derive(Debug)]
-pub(crate) struct Reply {
-    block: Box<RawValue>,
-    receipts: Box<RawValue>,
-}
-
-impl Reply {
-    /// The block at `at` with its rows. `None` if the node has no such block.
-    fn block(&self, at: BlockNum) -> Result<Option<BlockRows>, RpcError> {
-        let Some(block) = decode::<Option<RawBlock>>(GET_BLOCK, &self.block)? else {
-            return Ok(None);
-        };
-        is_at(at, block.link()).map_err(RpcError::Contradiction)?;
-        let receipts = decode::<Option<Vec<RawReceipt>>>(GET_RECEIPTS, &self.receipts)?;
-        let receipts = receipts.ok_or(RpcError::Contradiction(Contradiction::NoReceipts(at)))?;
-        let rows = block_rows(block, receipts).map_err(|err| match err {
-            UnusableBlock::Contradiction(err) => RpcError::Contradiction(err),
-            UnusableBlock::Content(err) => RpcError::Content(err),
-        })?;
-        Ok(Some(rows))
-    }
 }
 
 /// Errors returned by the requests of a [`Client`].
@@ -442,9 +496,9 @@ pub enum RpcError {
     #[error("the node contradicts itself")]
     Contradiction(#[source] Contradiction),
 
-    /// The thread that read the reply was lost
-    #[error("the reply was not read to its end")]
-    Decoding(#[source] JoinError),
+    /// The decode of a reply panicked, or the pool dropped it
+    #[error("the decode of a reply panicked or was dropped")]
+    DecodeLost,
 }
 
 impl RpcError {
@@ -469,7 +523,7 @@ impl RpcError {
             | Self::Malformed { .. }
             | Self::Content(_)
             | Self::Contradiction(_)
-            | Self::Decoding(_) => false,
+            | Self::DecodeLost => false,
         }
     }
 }

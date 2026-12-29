@@ -2,6 +2,7 @@
 
 use std::{
     num::NonZeroUsize,
+    sync::Arc,
     time::Duration,
 };
 
@@ -12,7 +13,7 @@ use zoubun_diff::chain::{
 use zoubun_extractor_evm_rpc::{
     StartError,
     TableError,
-    rpc::Decoding,
+    rpc::Inline,
 };
 use zoubun_extractor_evm_rpc_testing::node::{
     Ask,
@@ -190,7 +191,7 @@ async fn run_when_dropped_at_any_time_loses_nothing() {
     //* Given
     let mut world = World::new(&[2; 12]);
     // Turns say nothing of how far another thread is.
-    world.options.decoding = Decoding::Inline;
+    world.options.decode_pool = Arc::new(Inline);
     world.node.change(|chain| chain.finalize(9));
 
     //* When

@@ -21,7 +21,7 @@ use zoubun_extractor_evm_rpc::{
     StartError,
     rpc::{
         Client,
-        Decoding,
+        Inline,
         Options,
     },
 };
@@ -77,7 +77,7 @@ pub async fn extract(
         retries: 2,
         jitter_seed: rng.random(),
         // No seed decides when another thread is done.
-        decoding: Decoding::Inline,
+        decode_pool: Arc::new(Inline),
         ..Options::default()
     };
     let client = Arc::new(Client::new(node, options));

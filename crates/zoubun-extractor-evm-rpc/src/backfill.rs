@@ -1,13 +1,13 @@
 //! The history of a chain: blocks that are final, and so go to the tables without a ring.
 //!
-//! Each [`Stretch`] is read by a pipeline of three tasks, once for all tables that need it. The first
-//! asks for blocks, several requests ahead of the block that is due. The second makes rows of the
-//! replies. The third puts the blocks of one commit together, and gives each table its rows. Between
-//! them are short queues, and a full one makes the stage before it wait. So what is held in memory
-//! does not grow with the history.
+//! Each [`Stretch`] is read by a pipeline of two tasks, once for all tables that need it. The first
+//! asks for blocks, several requests ahead of the block that is due, and has the replies decoded, also
+//! several at once. The second puts the blocks of one commit together, and gives each table its rows.
+//! Between them is a short queue, and a full one makes the first wait. A reply that is not decoded yet
+//! counts as a request that is not done. So what is held in memory does not grow with the history.
 //!
-//! Blocks leave every stage in the order of the chain. A reply that is late or has to be asked for
-//! again holds back those behind it, and none overtakes it.
+//! Blocks leave both stages in the order of the chain. A reply that is late, slow to decode, or has to
+//! be asked for again holds back those behind it, and none overtakes it.
 //!
 //! When the node is out of reach, a pipeline begins again by itself, after the last block that it
 //! handed on. The others and the tail go on meanwhile.
@@ -63,7 +63,7 @@ use crate::{
     restarts::Restarts,
     rpc::{
         Client,
-        Reply,
+        ReadBlocks,
         RpcError,
         Transport,
     },
@@ -73,7 +73,7 @@ use crate::{
     },
 };
 
-/// How many replies, or blocks, wait between two stages.
+/// How many decoded replies wait between the two stages.
 const QUEUE: usize = 2;
 
 /// How the blocks before the first one of the tail are read.
@@ -85,8 +85,9 @@ pub struct Backfill {
     /// Into how many ranges the history is cut when the tables are created. They are read side by
     /// side. A short history is cut into fewer.
     pub partitions: NonZeroUsize,
-    /// How many requests of one partition wait for the node at the same time. The bound on
-    /// [all requests](crate::rpc::Options::max_requests) stands above it.
+    /// How many requests of one partition wait for the node, or for the decode of their reply, at the
+    /// same time. The bounds on [all requests](crate::rpc::Options::max_requests) and on
+    /// [all decodes](crate::rpc::Options::max_decodes) stand above it.
     pub requests: NonZeroUsize,
     /// How many blocks one request asks for. More of them save round trips and compress better, and
     /// a slow block delays those in its request. Nodes limit how many calls a batch may have, and
@@ -198,7 +199,7 @@ impl BackfillError {
     }
 }
 
-/// The third stage of one pipeline, which also starts the other two.
+/// The second stage of one pipeline, which also starts the first.
 #[derive(Debug)]
 struct Pipeline<T> {
     client: Arc<Client<T>>,
@@ -218,9 +219,7 @@ impl<T: Transport + 'static> Pipeline<T> {
     async fn run(mut self) -> Result<(), BackfillError> {
         while self.next < self.stretch.end {
             let mut stages = JoinSet::new();
-            let (replies, decoding) = mpsc::channel(QUEUE);
             let (blocks, grouping) = mpsc::channel(QUEUE);
-            let (fetching, refetching) = (Arc::clone(&self.client), Arc::clone(&self.client));
             let window = Window::new(
                 self.next.get()..self.stretch.end.get(),
                 // None of them is more than 64 bits wide.
@@ -230,13 +229,12 @@ impl<T: Transport + 'static> Pipeline<T> {
                     reorder_blocks: self.options.reorder_blocks as u64,
                 },
             );
-            stages.spawn(fetch(fetching, window, replies));
-            stages.spawn(decode(refetching, decoding, blocks));
+            stages.spawn(fetch(Arc::clone(&self.client), window, blocks));
             self.group(grouping).await?;
             if self.next >= self.stretch.end {
                 break;
             }
-            // The input ended early. One of the stages knows why.
+            // The input ended early. The first stage knows why.
             let err = self.failure(stages).await;
             if !err.is_outage() {
                 return Err(err);
@@ -260,21 +258,23 @@ impl<T: Transport + 'static> Pipeline<T> {
 
     /// Puts the blocks of each commit together and hands them on, until no more come. The last
     /// commit can have fewer, so that an outage takes back nothing that was read.
-    async fn group(&mut self, mut blocks: Receiver<BlockRows>) -> Result<(), BackfillError> {
+    async fn group(&mut self, mut replies: Receiver<Vec<BlockRows>>) -> Result<(), BackfillError> {
         let mut open = Vec::new();
-        while let Some(block) = blocks.recv().await {
-            let last = open.last().map(|block: &BlockRows| block.link);
-            if let Some(below) = last.or(self.below) {
-                let Link {
-                    number,
-                    parent_hash,
-                    ..
-                } = block.link;
-                meet(number, parent_hash, below.hash).map_err(BackfillError::Seam)?;
-            }
-            open.push(block);
-            if open.len() == self.options.commit_blocks.get() {
-                self.hand_on(std::mem::take(&mut open)).await;
+        while let Some(blocks) = replies.recv().await {
+            for block in blocks {
+                let last = open.last().map(|block: &BlockRows| block.link);
+                if let Some(below) = last.or(self.below) {
+                    let Link {
+                        number,
+                        parent_hash,
+                        ..
+                    } = block.link;
+                    meet(number, parent_hash, below.hash).map_err(BackfillError::Seam)?;
+                }
+                open.push(block);
+                if open.len() == self.options.commit_blocks.get() {
+                    self.hand_on(std::mem::take(&mut open)).await;
+                }
             }
         }
         self.hand_on(open).await;
@@ -319,16 +319,16 @@ impl<T: Transport + 'static> Pipeline<T> {
     }
 }
 
-// The first two stages end without an error when the next one is gone, which knows the reason.
-
-/// Asks for the blocks of `window`, and passes the replies on in their order.
+/// Asks for the blocks of `window`, and passes them on in their order.
+///
+/// It ends without an error when the next stage is gone, which knows the reason.
 async fn fetch<T: Transport>(
     client: Arc<Client<T>>,
     mut window: Window,
-    replies: Sender<Vec<(BlockNum, Reply)>>,
+    blocks: Sender<Vec<BlockRows>>,
 ) -> Result<(), BackfillError> {
     let mut asked = FuturesUnordered::new();
-    let mut answered: BTreeMap<_, Result<Vec<_>, _>> = BTreeMap::new();
+    let mut done: BTreeMap<_, Result<ReadBlocks, _>> = BTreeMap::new();
     let mut room: Option<mpsc::Permit<'_, _>> = None;
     let mut event = Event::Start;
     loop {
@@ -339,16 +339,19 @@ async fn fetch<T: Transport>(
                     asked.push(async move {
                         let first = numbers.start;
                         let numbers: Vec<_> = numbers.map(BlockNum::new).collect();
-                        let fetched = client.fetch(&numbers).await;
-                        let pairs = fetched.map(|all| numbers.into_iter().zip(all).collect());
-                        (first, pairs)
+                        (first, client.existing_blocks(&numbers).await)
                     });
                 }
                 Action::Pass(first) => {
-                    // SAFETY: the window names an answered request, once, and only after `Room`.
-                    let reply = answered.remove(&first).expect("there should be a reply");
+                    // SAFETY: the window names a request that is done, once, and only after `Room`.
+                    let read = done.remove(&first).expect("there should be a result");
                     let place = room.take().expect("there should be room");
-                    place.send(reply.map_err(BackfillError::Read)?);
+                    let ReadBlocks { blocks, failed } = read.map_err(BackfillError::Read)?;
+                    // Those below the one that failed are not lost with it.
+                    place.send(blocks);
+                    if let Some(err) = failed {
+                        return Err(BackfillError::Read(err));
+                    }
                 }
                 Action::Finish => return Ok(()),
             }
@@ -357,43 +360,22 @@ async fn fetch<T: Transport>(
         // wait for.
         event = tokio::select! {
             biased;
-            place = replies.reserve(), if room.is_none() => {
+            place = blocks.reserve(), if room.is_none() => {
                 let Ok(place) = place else { return Ok(()) };
                 room = Some(place);
                 Event::Room
             }
-            Some((first, reply)) = asked.next() => {
-                match reply {
+            Some((first, read)) = asked.next() => {
+                match read {
                     // Waiting does not help, so nothing below it has to be waited for.
                     Err(err) if !err.is_outage() => return Err(BackfillError::Read(err)),
                     // An outage counts when the block is due. A lower one may still be on its way.
-                    reply => answered.insert(first, reply),
+                    read => done.insert(first, read),
                 };
-                Event::Answered(first)
+                Event::Done(first)
             }
             // Not before `Finish`. If it were, the group would find blocks missing.
             else => return Ok(()),
         };
     }
-}
-
-/// Makes rows of the replies. A block that contradicts itself is read again, in its place.
-async fn decode<T: Transport>(
-    client: Arc<Client<T>>,
-    mut replies: Receiver<Vec<(BlockNum, Reply)>>,
-    blocks: Sender<BlockRows>,
-) -> Result<(), BackfillError> {
-    while let Some(replies) = replies.recv().await {
-        for (at, reply) in replies {
-            let block = match client.decode(at, reply).await {
-                Err(err) if err.is_transient() => client.existing_block(at).await,
-                decoded => decoded,
-            };
-            let block = block.map_err(BackfillError::Read)?;
-            if blocks.send(block).await.is_err() {
-                return Ok(());
-            }
-        }
-    }
-    Ok(())
 }

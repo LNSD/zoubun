@@ -45,8 +45,8 @@ impl State {
                     self.asked = numbers.end;
                 }
                 Action::Pass(first) => {
-                    let answered = !self.window.in_flight().contains(&first);
-                    self.in_order &= first == self.passed && self.has_room && answered;
+                    let done = !self.window.in_flight().contains(&first);
+                    self.in_order &= first == self.passed && self.has_room && done;
                     self.has_room = false;
                     self.passed = world.end.min(first + world.limits.request_blocks);
                 }
@@ -75,7 +75,7 @@ impl Model for World {
 
     fn actions(&self, state: &State, events: &mut Vec<Event>) {
         let in_flight = state.window.in_flight().iter().copied();
-        events.extend(in_flight.map(Event::Answered));
+        events.extend(in_flight.map(Event::Done));
         if !state.has_room && !state.finished {
             events.push(Event::Room);
         }

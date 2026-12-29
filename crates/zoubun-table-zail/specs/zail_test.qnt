@@ -1,8 +1,7 @@
-/// Fixed scenarios of `zail.qnt`. `zail_test` holds those that are replayed on the protocol core,
-/// and one that shows Z-7 can break. It is the instance whose traces are sampled and replayed: three
-/// writers at once and nine over time, five commits after the creation, four failed requests. Each
-/// module after it switches off one promise of the object store, and shows the invariant that breaks
-/// or that none does.
+/// Fixed scenarios of `zail.qnt`. `zail_test` holds those that are replayed on the protocol core. It
+/// is the instance whose traces are sampled and replayed: three writers at once and nine over time,
+/// five commits after the creation, four failed requests. Each module after it switches off one
+/// promise of the object store, and shows the invariant that breaks or that none does.
 module zail_test {
   import zail(
     WRITERS = Set(1, 2, 3), LABELS = Set(1, 2), MAX_HEAD = 6, MAX_OPENS = 9, MAX_FAULTS = 4,
@@ -10,7 +9,7 @@ module zail_test {
   ).* from "./zail"
 
   /// Every invariant. `quint test` checks none by itself.
-  def holds: bool = and { isChain, sumsAgree, isHighest }
+  def holds: bool = and { isChain, isHighest, countedIsLogged }
 
   /// The writer waits for the producer and goes on from this entry.
   def isIdleAt(w: int, seq: int): bool =
@@ -97,13 +96,6 @@ module zail_test {
     .then(undo(1, 1)).then(publishUnclear(1, LostReply))
     .then(resume(1)).then(adds(1, 2, false))
     .expect(holds and isIdleAt(1, 4) and writers.get(1).end == [2])
-
-  /// An undo that takes back one commit of two, which is no action of a writer: Z-7 breaks.
-  run partialUndoTest = init
-    .then(resume(1)).then(adds(1, 1, false)).then(adds(1, 1, false))
-    .expect(holds)
-    .then(undoAs(1, 1, [-21])).then(published(1))
-    .expect(isChain and isHighest and not(sumsAgree))
 }
 
 /// The store without an atomic conditional create.
@@ -113,16 +105,27 @@ module without_atomic_create {
     ATOMIC_CREATE = false, CONSISTENT_READ = true, CONSISTENT_LIST = true
   ).* from "./zail"
 
-  /// A late publish replaces a commit that counts and that another was built on: Z-1 breaks.
+  /// A late publish replaces a commit that its writer was told counts. The log is still a chain, so
+  /// only the promise made to the caller is broken.
+  run latePublishReplacesCountedTest = init
+    .then(resume(1)).then(appendBatch(1, 1, false))
+    .then(publishUnclear(1, Late))
+    .then(resume(2)).then(appendBatch(2, 2, false))
+    .then(published(2)).then(listed(2))
+    .expect(isChain and isHighest and countedIsLogged)
+    .then(landEntry(2, 1))
+    .expect(isChain and isHighest and not(countedIsLogged))
+
+  /// The same, once another commit was built on the one that is replaced: Z-1 breaks as well.
   run latePublishReplacesTest = init
     .then(resume(1)).then(appendBatch(1, 1, false))
     .then(publishUnclear(1, Late))
     .then(resume(2)).then(appendBatch(2, 2, false))
     .then(published(2)).then(listed(2))
     .then(appendBatch(2, 2, false)).then(published(2)).then(listed(2))
-    .expect(isChain)
+    .expect(isChain and isHighest and countedIsLogged)
     .then(landEntry(2, 1))
-    .expect(not(isChain))
+    .expect(not(isChain) and not(countedIsLogged))
 }
 
 /// The store whose get can miss a write that has returned.
@@ -132,13 +135,15 @@ module without_consistent_read {
     ATOMIC_CREATE = true, CONSISTENT_READ = false, CONSISTENT_LIST = true
   ).* from "./zail"
 
-  /// The writer misses its own entry. It publishes again, is refused, and loses only time: the
-  /// writer does not need this promise to read back. It needs it to read the log.
+  /// The entry was written and the reply lost, and the writer misses it when it reads it back. It
+  /// publishes again, is refused, and finds its commit, which counts once.
   run ownEntryIsMissedTest = init
     .then(resume(1)).then(appendBatch(1, 1, false))
-    .then(publishUnclear(1, LostReply))
-    .then(readBack(1))
-    .expect(not(conflictSeen))
+    .then(publishUnclear(1, LostReply)).then(readBackAs(1, false))
+    .expect(writers.get(1).phase == Publishing(1) and counted.keys() == Set())
+    .then(publishUnclear(1, Taken)).then(readBackAs(1, true)).then(listed(1))
+    .expect(isChain and isHighest and countedIsLogged)
+    .expect(writers.get(1).phase == Idle and commits.size() == 1 and counted.keys() == Set(2))
 }
 
 /// The store whose listing can miss a write that has returned.
@@ -148,11 +153,13 @@ module without_consistent_list {
     ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = false
   ).* from "./zail"
 
-  /// The writer does not see the entry above its own, and takes its commit to count: Z-9 breaks.
-  run entryAboveIsMissedTest = init
+  /// Another writer undoes the commit before its own writer has listed. That writer does not see the
+  /// undo, and is told that the commit counts: Z-9 breaks, and the log is sound.
+  run undoAboveIsMissedTest = init
     .then(resume(1)).then(appendBatch(1, 1, false)).then(published(1))
-    .then(resume(2)).then(appendBatch(2, 1, false)).then(published(2))
-    .expect(isHighest)
+    .then(undo(2, 1)).then(published(2)).then(listed(2))
+    .expect(isChain and isHighest and countedIsLogged)
+    .expect(commitOf(attempts, log, 3).undoes == Some({ from: 2, to: 2 }))
     .then(listedAs(1, Set()))
-    .expect(not(isHighest))
+    .expect(counted.keys().contains(2) and isChain and countedIsLogged and not(isHighest))
 }

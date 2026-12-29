@@ -1,26 +1,32 @@
-/// How the writers of one `zoubun-table-zail` table keep every change once when replies are lost,
-/// publishes land late, writers race for a number and are replaced in the middle of a commit.
+/// Under which promises of its store a writer of one `zoubun-table-zail` table may tell its caller
+/// that a commit counts, when replies are lost, publishes land late, writers race for a number and are
+/// replaced in the middle of a commit.
 ///
 /// **Covers** what depends on the order of those events: the log on one object store, the publishes
 /// in flight, the writers with what each waits for, and the producer, as the boundaries it reads to
-/// and the commits it settles.
+/// and the commits it settles. An undo is the range of entries that it takes back.
 ///
-/// **Leaves out** files: a commit carries its rows here, and is ready to publish as soon as it is
-/// asked for. Also encoding, Parquet, statistics and the schema; the creation of the table; batches
-/// without rows or with more than one; reads that fail, and how often a request is repeated, so an
-/// instance has fewer faults than a writer has retries.
+/// **Leaves out** rows and files: a commit is ready to publish as soon as it is asked for. Also
+/// encoding, Parquet, statistics and the schema; the creation of the table; reads that fail; and a
+/// stale read while a table is opened, because `resume` and `undo` take the log as it is.
 ///
-/// Of the invariants of a table, it states the three that depend on how writers, faults and the
-/// store's promises interleave: Z-1, Z-7 and Z-9. The model check in `src/tests/check_commit.rs`
-/// holds these and the others on the shipped code: that named files exist (Z-2) and are named once
-/// (Z-3), that numbers have no gap (Z-4), that `settled` does not decrease (Z-5) and is not undone
-/// (Z-6), and that a writer names no file after another head than the one it knew (Z-8).
+/// **Has no bound on retries.** The core publishes one entry again at most `MAX_RETRIES` times, which
+/// is 5 (`src/protocol.rs`), and then reports the commit as unresolved. An instance has fewer faults
+/// than that, but a get that may miss an entry can miss it any number of times here. So nothing here
+/// says that a writer gets an answer in the end.
+///
+/// Of the invariants of a table, it states the two that depend on how writers, faults and the store's
+/// promises interleave, Z-1 and Z-9, and that a commit that counted stays in the log. The model check
+/// in `src/tests/check_commit.rs` holds these and the others on the shipped code, over a store that
+/// keeps every promise: that named files exist (Z-2) and are named once (Z-3), that numbers have no
+/// gap (Z-4), that `settled` does not decrease (Z-5) and is not undone (Z-6), that the rows sum to
+/// the reference (Z-7), and that a writer names no file after another head than the one it knew (Z-8).
 ///
 /// **Belongs to** `protocol::Committer` and `log::Log` in `crates/zoubun-table-zail`, and changes in
 /// the same pull request as they do. `tests/quint-zail.rs` replays its traces on them.
 ///
 /// A boundary is the list of blocks before it. Two blocks with one position are told apart by a
-/// label, so a list also says on which fork it is. A row is a block.
+/// label, so a list also says on which fork it is.
 module zail {
   import object_store.* from "../../zoubun-file-store/specs/object_store"
   export object_store.*
@@ -45,8 +51,6 @@ module zail {
     end: Boundary,
     settled: int,
     undoes: Option[Undone],
-    // In the order in which its files hold them. A negative one has the weight -1.
-    rows: List[int],
   }
 
   /// What a writer waits for. A commit is known by its content: see `commitOf`.
@@ -103,15 +107,6 @@ module zail {
   pure def entryKey(seq: int): Key =
     { group: 1, segment: Meta, name: Numbered(seq), extension: "entry" }
 
-  /// The last block before a boundary, as the row it stands for.
-  pure def rowOf(end: Boundary): int = 10 * end.length() + end[end.length() - 1]
-
-  /// The rows that a stream read up to `end` holds.
-  pure def rowsUpTo(end: Boundary): Set[int] =
-    end.indices().map(i => rowOf(end.slice(0, i + 1)))
-
-  pure def reversed(list: List[int]): List[int] = list.foldl([], (l, x) => [x].concat(l))
-
   pure def numberOf(key: Key): int =
     match key.name {
       | Numbered(n) => n
@@ -129,14 +124,8 @@ module zail {
   /// The commit of entry `seq`. The creation is read as a commit that ends where the stream begins.
   pure def commitOf(tried: List[Commit], log: int -> int, seq: int): Commit =
     if (log.get(seq) == 0)
-      { writer: 0, start: [], end: [], settled: 1, undoes: None, rows: [] }
+      { writer: 0, start: [], end: [], settled: 1, undoes: None }
     else tried[log.get(seq) - 1]
-
-  /// What an undo of the entries `from` to `to` stores: their rows, the newest commit first, each in
-  /// its own order, negated.
-  pure def negated(tried: List[Commit], log: int -> int, undone: Undone): List[int] =
-    range(undone.from, undone.to + 1).reversed().foldl([], (l, n) =>
-      commitOf(tried, log, n).rows.foldl(l, (rows, row) => rows.append(-row)))
 
   /// The writer, once the commit that it wrote counts.
   pure def advanced(w: Writer, commit: Commit): Writer = {
@@ -201,12 +190,6 @@ module zail {
   /// takes back everything after it.
   action undo(w: int, entry: int): bool = {
     val log = logOf(objects)
-    undoAs(w, entry, negated(attempts, log, { from: entry + 1, to: headOf(log) }))
-  }
-
-  /// The commit of the undo holds these rows.
-  action undoAs(w: int, entry: int, rows: List[int]): bool = {
-    val log = logOf(objects)
     val highest = headOf(log)
     val tip = commitOf(attempts, log, highest)
     val writer = {
@@ -223,7 +206,6 @@ module zail {
         end: commitOf(attempts, log, entry).end,
         settled: writer.settled,
         undoes: Some({ from: entry + 1, to: highest }),
-        rows: rows,
       }),
       opens' = opens + 1,
       noFault,
@@ -236,7 +218,6 @@ module zail {
   /// The producer hands over one block of the fork `l`, and may report it settled.
   action appendBatch(w: int, l: int, settles: bool): bool = {
     val writer = writers.get(w)
-    val end = writer.end.append(l)
     all {
       writer.phase == Idle,
       writer.head < MAX_HEAD,
@@ -244,10 +225,9 @@ module zail {
       startsCommit(w, writer, {
         writer: writer.id,
         start: writer.end,
-        end: end,
+        end: writer.end.append(l),
         settled: if (settles) writer.head + 1 else writer.settled,
         undoes: None,
-        rows: [rowOf(end)],
       }),
       opens' = opens,
       noFault,
@@ -304,24 +284,20 @@ module zail {
     }
   }
 
+  /// The writer reads the entry that it tried to write.
+  action readBack(w: int): bool = any { readBackAs(w, true), readBackAs(w, false) }
+
   /// The writer finds its own commit, that of another, or none. It publishes again only then.
-  action readBack(w: int): bool = {
+  action readBackAs(w: int, found: bool): bool = {
     nondet commit = writers.get(w).readsBack().oneOf()
     val writer = writers.get(w)
     val key = entryKey(writer.head + 1)
     all {
-      any {
-        all {
-          getFound(key, Always),
-          onlyWriter(w, { ...writer, phase:
-            if (objects.get(key).content == commit) Listing(commit)
-            else Conflicted }),
-        },
-        all {
-          getNotFound(key, Always),
-          onlyWriter(w, { ...writer, phase: Publishing(commit) }),
-        },
-      },
+      if (found) getFound(key, Always) else getNotFound(key, Always),
+      onlyWriter(w, { ...writer, phase:
+        if (not(found)) Publishing(commit)
+        else if (objects.get(key).content == commit) Listing(commit)
+        else Conflicted }),
       noFault,
       label("readBack", by(w)),
     }
@@ -424,28 +400,12 @@ module zail {
     log.keys().contains(c.seq - 1)
       and c.commit.start == commitOf(attempts, log, c.seq - 1).end)
 
-  /// What the rows of the entries up to `seq` sum to, for each row.
-  def sumsAt(seq: int): int -> int = {
-    val rows = range(1, seq + 1).foldl([], (l, n) => l.concat(commitOf(attempts, log, n).rows))
-    rows.foldl(Map(), (sums, weighted) => {
-      val row = if (weighted < 0) -weighted else weighted
-      sums.put(row, sums.countOf(row) + if (weighted < 0) -1 else 1)
-    })
-  }
-
-  /// Z-7. At every commit the weights sum to the reference. The reference is what the producer had
-  /// handed over up to the commit's end and not taken back, which is each block before it, once.
-  invariant sumsAgree = isChain implies commits.forall(c => {
-    val sums = sumsAt(c.seq)
-    val rows = rowsUpTo(c.commit.end)
-    and {
-      rows.forall(row => sums.countOf(row) == 1),
-      sums.keys().exclude(rows).forall(row => sums.get(row) == 0),
-    }
-  })
-
   /// Z-9. A commit that counted was the highest entry when its writer listed.
   invariant isHighest = counted.keys().forall(seq => counted.get(seq).highest <= seq)
+
+  /// A commit that a writer was told counts is still the entry at its number.
+  invariant countedIsLogged = counted.keys().forall(seq =>
+    log.keys().contains(seq) and log.get(seq) == counted.get(seq).content)
 
   // One observation for each action, and for what some of them can lead to.
 
@@ -466,13 +426,4 @@ module zail {
     | Some(undone) => commits.exists(d =>
         undone.from <= d.seq and d.seq <= undone.to and d.commit.undoes != None)
   })
-}
-
-/// Small enough to visit every state: two writers at once and three over time, two commits after
-/// the creation, one failed request.
-module zail_small {
-  import zail(
-    WRITERS = Set(1, 2), LABELS = Set(1), MAX_HEAD = 3, MAX_OPENS = 3, MAX_FAULTS = 1,
-    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true
-  ).*
 }

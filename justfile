@@ -154,7 +154,7 @@ check-spec:
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_atomic_create --max-samples 100
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_consistent_read --max-samples 100
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_consistent_list --max-samples 100
-    quint run {{ZAIL_SPECS}}/zail_test.qnt --main zail_test --step weightedStep --invariants isChain sumsAgree isHighest --seed 30 --max-samples 1000 --max-steps 50
+    quint run {{ZAIL_SPECS}}/zail_test.qnt --main zail_test --step weightedStep --invariants isChain isHighest countedIsLogged --seed 30 --max-samples 1000 --max-steps 50
 
 # Replay traces of the specifications on the crates (profile: quint)
 [group: 'test']

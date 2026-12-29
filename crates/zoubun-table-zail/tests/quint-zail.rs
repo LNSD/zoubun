@@ -6,9 +6,8 @@
 //! with what the backend holds and with what the driver itself was asked. An action that the core
 //! did not ask for fails the replay.
 //!
-//! The specification has no files: a commit carries its rows. The driver names and stores the files
-//! of a commit within the step that starts it, and compares the rows it reads back from the files
-//! that the commit names.
+//! The specification has no rows and no files. The driver names and stores the files that the core
+//! asks for within the step that starts the commit, one row each, and compares nothing of them.
 
 use std::{
     collections::{
@@ -171,8 +170,6 @@ struct Slot {
     waits: Waits,
     /// The content that it asked to publish last.
     content: i64,
-    /// What the files of its commit are to hold, one row each.
-    rows: Vec<i64>,
 }
 
 enum Waits {
@@ -253,25 +250,21 @@ impl Replay {
             committer: Committer::new(id, log.tip().clone()),
             waits: Waits::ForWork,
             content: 0,
-            rows: Vec::new(),
         };
         self.slots.insert(writer, Some(slot));
         let Some(undo) = undo else {
             return Ok(());
         };
-        let taken_back = undo.files.iter();
-        let rows = taken_back.map(|record| Ok(-self.row_of(record.file)?));
-        let rows = rows.collect::<Result<_>>()?;
-        self.slot(writer)?.rows = rows;
         self.deliver(writer, Event::Undo(undo))
     }
 
-    /// The table as a writer reads it.
+    /// The table as a writer reads it: every entry up to the highest one listed, so that a gap in the
+    /// listing is not passed over.
     fn read_log(&self) -> Result<Log> {
-        let mut seqs = block_on(self.catalog.seqs().try_collect::<Vec<_>>())?;
-        seqs.sort_unstable();
-        let mut entries = seqs.into_iter().map(|seq| {
-            let content = block_on(self.catalog.entry(seq))?;
+        let seqs = block_on(self.catalog.seqs().try_collect::<Vec<_>>())?;
+        let highest = seqs.iter().map(|seq| seq.get()).max().unwrap_or(0);
+        let mut entries = (1..=highest).map(|number| {
+            let content = block_on(self.catalog.entry(Seq::new(number)))?;
             Ok::<_, anyhow::Error>(Entry::decode(&content)?)
         });
         let mut log = Log::start(entries.next().context("the table should exist")??)?;
@@ -290,7 +283,6 @@ impl Replay {
         let start = slot.committer.tip().end.clone();
         let mut blocks = path(&start);
         blocks.push(label);
-        slot.rows = vec![10 * number(blocks.len()) + label];
         let request = Request {
             start,
             end: boundary(&blocks),
@@ -305,13 +297,11 @@ impl Replay {
         self.deliver(writer, Event::Append(request))
     }
 
-    /// Stores the rows from `from_row` that go in one file, which is one row.
-    fn store(&mut self, writer: i64, file: FileId, from_row: u64) -> Result<FileRecord> {
-        let row = self.slot(writer)?.rows.get(usize::try_from(from_row)?);
-        let row = *row.context("the core should ask for a row of the commit")?;
+    /// Stores a file of one row.
+    fn store(&self, file: FileId) -> Result<FileRecord> {
         let mut upload = self.files.writer(file);
         let written = block_on(async {
-            upload.write(Bytes::from(row.to_string())).await?;
+            upload.write(Bytes::from_static(b"row")).await?;
             Ok::<_, anyhow::Error>(upload.close().await?)
         })?;
         Ok(FileRecord {
@@ -371,9 +361,7 @@ impl Replay {
                     self.named += 1;
                     Event::Named(FileId::new(1, [self.named; 10]))
                 }
-                Action::Store { file, from_row } => {
-                    Event::Stored(self.store(writer, file, from_row)?)
-                }
+                Action::Store { file, .. } => Event::Stored(self.store(file)?),
                 _ => break,
             };
             action = self.slot(writer)?.committer.step(event);
@@ -447,14 +435,6 @@ impl Replay {
         entries.max().expect("the table should exist")
     }
 
-    /// The row that a stored file holds.
-    fn row_of(&self, file: FileId) -> Result<i64> {
-        let mut objects = self.backend.objects().into_iter();
-        let stored = objects.find(|stored| read_object(&stored.key) == Object::File(GROUP, file));
-        let stored = stored.context("a named file should exist")?;
-        Ok(std::str::from_utf8(&stored.content)?.parse()?)
-    }
-
     /// The number that stands for the content of an entry in the specification.
     fn commit_number(&self, content: &Bytes) -> i64 {
         let index = self.attempts.iter().position(|known| known == content);
@@ -468,14 +448,12 @@ impl Replay {
             bail!("a writer should publish commits only");
         };
         let writer = self.writers.iter().position(|id| *id == commit.writer);
-        let rows = commit.files.iter().map(|record| self.row_of(record.file));
         Ok(Commit {
             writer: number(writer.context("a commit should have a known writer")? + 1),
             start: path(&commit.start),
             end: path(&commit.end),
             settled: seq_number(commit.settled),
             undoes: undone(commit.undoes),
-            rows: rows.collect::<Result<_>>()?,
         })
     }
 
@@ -594,7 +572,6 @@ struct Commit {
     end: Vec<i64>,
     settled: i64,
     undoes: Maybe<Undone>,
-    rows: Vec<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -281,6 +281,42 @@ async fn resume_with_a_lost_reply_to_an_upload_negates_every_row_once() {
     );
 }
 
+/// The undo is published, its reply is lost, and its writer crashes before it reads the entry back.
+#[tokio::test]
+async fn resume_after_a_crash_with_a_lost_reply_to_the_undo_finds_it_done() {
+    //* Given
+    let (store, backend) = faulty();
+    let mut writer = appender(&backend, 1).await;
+    let (replaced, canonical) = ([(10, "alice", 1, 1)], [(11, "bob", 2, 1)]);
+    let committed = writer.append(step(0, &replaced)).await;
+    committed.expect("the batch should be committed");
+    let opened = open_as(&backend, 2).await;
+    // The file is read by two requests and its negation written, and then the undo is published.
+    script(&store, [Fate::Answer, Fate::Answer, Fate::Answer]);
+    store.script(Fate::LostReply);
+    store.script_pause();
+    {
+        let mut undo = pin!(opened.resume_at(seq(1)));
+        assert!(
+            futures::poll!(undo.as_mut()).is_pending(),
+            "the writer should be reading the undo back when it crashes"
+        );
+    }
+    let opened = open_as(&backend, 3).await;
+    assert_eq!(opened.head(), seq(3), "the undo should be in the log");
+
+    //* When
+    let resumed = opened.resume_at(seq(3)).await;
+
+    //* Then
+    let mut resumed = resumed.expect("the undo should be a resume point");
+    assert_eq!(resumed.end(), &at(0), "the producer goes on from there");
+    let next = resumed.append(step(0, &canonical)).await;
+    assert_eq!(next.expect("it should count").seq, seq(4));
+    let rows = raw(&table(&backend).await, 1, 4).await;
+    assert_eq!(reference(&rows), reference(&keyed(&canonical)));
+}
+
 #[tokio::test]
 async fn resume_with_an_unreadable_file_fails_and_publishes_nothing() {
     //* Given

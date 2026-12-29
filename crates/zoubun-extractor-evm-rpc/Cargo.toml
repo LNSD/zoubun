@@ -18,6 +18,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 thiserror = "2.0"
 tokio = { version = "1.55", features = ["macros", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 tracing = "0.1"
 zoubun-diff = { path = "../zoubun-diff" }
 zoubun-schema = { path = "../zoubun-schema" }

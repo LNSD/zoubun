@@ -17,7 +17,10 @@ use std::{
 
 use arrow_schema::SchemaRef;
 use futures::future::try_join_all;
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::{
+    Notify,
+    mpsc::Receiver,
+};
 use zoubun_diff::{
     chain::{
         self,
@@ -71,6 +74,10 @@ use crate::{
         origin,
         stretches,
     },
+    heads::{
+        self,
+        Limits,
+    },
     link::Link,
     logging,
     node::{
@@ -120,11 +127,14 @@ pub struct Config {
     /// How many blocks the ring of each table holds. See the [crate](crate#the-length-of-the-ring)
     /// for how many are needed.
     pub ring_length: Length,
-    /// How long to wait after the head was read and everything up to it was handed on.
+    /// How long to wait after the head was read and everything up to it was handed on. A
+    /// [notification](crate::rpc::Options::new_heads) of the node ends the wait early, and nothing
+    /// makes it longer.
     pub poll_interval: Duration,
     /// The longest wait before a stream that lost the node, or its table, begins again. The first
-    /// wait is one second, and each one after it is twice as long, until something is committed. Up
-    /// to as much again is added at random.
+    /// wait is one second, and each one after it is twice as long, until something is committed, or
+    /// the subscription to new heads has delivered a notification. Up to as much again is added at
+    /// random.
     pub max_restart_delay: Duration,
     /// The tables, at least one. Each has its own ring, commits and progress. Two can have the same
     /// kind of row and other columns, and none can share a name.
@@ -159,6 +169,7 @@ pub async fn new<'a, T: Transport + 'static>(
             client,
             tables,
             new_writer,
+            wake: Notify::new(),
         };
         let prepared = extraction.prepare().await?;
         Ok((extraction, prepared))
@@ -359,6 +370,8 @@ struct Extraction<'a, T, W> {
     client: &'a Arc<Client<T>>,
     tables: &'a TableManager,
     new_writer: W,
+    /// Ends the wait between two looks at the chain. Holds one wake at the most.
+    wake: Notify,
 }
 
 /// A table that is open, and where it goes on. Nothing was written yet, except its creation.
@@ -476,11 +489,34 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
         opened.map_err(|err| StartError::of(&table.name, PrepareError::Create(err)))
     }
 
-    /// Keeps the tables up to date, and opens them again when that repairs a failure.
+    /// Keeps the tables up to date, and listens for new heads meanwhile.
+    ///
+    /// The subscription does not begin again with the tables, so a node that refused it is not asked
+    /// a second time.
+    async fn run(self, first: Vec<Prepared>) -> Result<Infallible, RunError> {
+        let tables = self.keep(first);
+        let options = self.client.options();
+        let Some(heads) = &options.new_heads else {
+            return tables.await;
+        };
+        let limits = Limits {
+            timeout: options.timeout,
+            max_delay: self.config.max_restart_delay,
+            seed: self.client.next_seed(),
+        };
+        tokio::select! {
+            // A random order would keep a simulation from repeating.
+            biased;
+            ended = tables => ended,
+            never = heads::listen(&**heads, limits, &self.wake) => match never {},
+        }
+    }
+
+    /// Follows the chain, and opens the tables again when that repairs a failure.
     ///
     /// All of them are opened, also when only one has failed. They share what is read, so one that
     /// went back would need blocks that the others have.
-    async fn run(self, first: Vec<Prepared>) -> Result<Infallible, RunError> {
+    async fn keep(&self, first: Vec<Prepared>) -> Result<Infallible, RunError> {
         let mut restarts = Restarts::new(self.config.max_restart_delay, self.client.next_seed());
         let mut prepared = first;
         loop {
@@ -594,7 +630,8 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
     /// Compares the chain with the rings, again and again. `reached` is the lowest block that a tail
     /// begins at.
     ///
-    /// How a new head is learned of is decided only here: a round can begin for any reason.
+    /// How a new head is learned of is decided only here: a round can begin for any reason. The poll
+    /// is due whatever becomes of the subscription.
     async fn poll(
         &self,
         round: &Round<'_, T>,
@@ -615,7 +652,9 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
                 reached = number;
             }
             if reached < limit {
-                tokio::time::sleep(self.config.poll_interval).await;
+                let notified = self.wake.notified();
+                // Which of the two ended the wait does not matter: the head is read either way.
+                let _ = tokio::time::timeout(self.config.poll_interval, notified).await;
             }
         }
     }

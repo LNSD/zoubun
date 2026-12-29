@@ -5,6 +5,7 @@ mod chain;
 mod compression;
 mod decodes;
 mod faults;
+mod heads;
 mod resilience;
 mod restarts;
 mod sharing;

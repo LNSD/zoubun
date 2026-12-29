@@ -16,6 +16,12 @@
 //! and by some [fields](crate#the-fields) of a transaction, and a node that lacks
 //! `eth_getBlockReceipts` can serve only the other tables.
 //!
+//! # New heads
+//!
+//! The extractor polls for the head. With [`Options::new_heads`] it also subscribes to the `newHeads`
+//! of the node, by `eth_subscribe` over a [WebSocket](WsNewHeads). A notification only makes the next
+//! poll come at once. What it says is neither written nor compared with anything.
+//!
 //! # Decoding
 //!
 //! The reply for a block is decoded on a [`DecodePool`], by default the blocking threads of tokio, so
@@ -35,6 +41,7 @@
 //! reads, and a block leaves only when it is complete, so a repetition can neither deliver a row
 //! twice nor skip one.
 
+mod heads;
 mod pool;
 mod transport;
 
@@ -74,6 +81,12 @@ use zoubun_schema::block::{
 };
 
 pub use self::{
+    heads::{
+        NewHeads,
+        Notifications,
+        WsNewHeads,
+        WsNewHeadsError,
+    },
     pool::{
         BlockingPool,
         Decode,
@@ -132,6 +145,9 @@ pub struct Options {
     pub max_decodes: NonZeroUsize,
     /// Where they are decoded. Default [`BlockingPool`].
     pub decode_pool: Arc<dyn DecodePool>,
+    /// What tells of a new head before the next poll, such as [`WsNewHeads`]. Default `None`: the
+    /// extractor only polls, and connects to nothing else.
+    pub new_heads: Option<Arc<dyn NewHeads>>,
 }
 
 impl Default for Options {
@@ -143,6 +159,7 @@ impl Default for Options {
             jitter_seed: 0,
             max_decodes: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
             decode_pool: Arc::new(BlockingPool),
+            new_heads: None,
         }
     }
 }
@@ -176,6 +193,11 @@ impl<T: Transport> Client<T> {
     pub(crate) fn next_seed(&self) -> u64 {
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
         self.options.jitter_seed.wrapping_add(call)
+    }
+
+    /// How the node is used.
+    pub(crate) const fn options(&self) -> &Options {
+        &self.options
     }
 
     /// The EIP-155 ID of the chain that the node is on.
@@ -555,9 +577,7 @@ impl RpcError {
         match self {
             Self::Timeout { .. } => true,
             Self::Transport(err) => err.is_transient(),
-            // Not available now, over a limit, an internal error, and what some providers send in
-            // place of HTTP status 429.
-            Self::Refused { code, .. } => matches!(code, -32002 | -32005 | -32603 | 429),
+            Self::Refused { code, .. } => is_outage_code(*code),
             Self::Reply(_)
             | Self::NoAnswer { .. }
             | Self::Malformed { .. }
@@ -566,6 +586,13 @@ impl RpcError {
             | Self::DecodeLost => false,
         }
     }
+}
+
+/// Whether a node that answers with this error may serve the same request later.
+const fn is_outage_code(code: i64) -> bool {
+    // Not available now, over a limit, an internal error, and what some providers send in place of
+    // HTTP status 429.
+    matches!(code, -32002 | -32005 | -32603 | 429)
 }
 
 /// A block whose number is the one asked for.

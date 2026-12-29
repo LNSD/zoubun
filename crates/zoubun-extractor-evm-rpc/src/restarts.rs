@@ -56,7 +56,7 @@ impl Restarts {
         tokio::time::sleep(delay).await;
     }
 
-    /// Forgets the failures: something was committed.
+    /// Forgets the failures: the stream works again.
     pub fn reset(&mut self) {
         self.count = 0;
         self.delays = self.policy.build();

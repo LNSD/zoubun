@@ -192,9 +192,23 @@ impl FaultStore {
     ///
     /// When a seed decides the fates.
     pub fn script(&self, fate: Fate) {
+        self.push(fate, (0, 0));
+    }
+
+    /// Answers the next request that has no fate yet, and gives up its turn once between applying
+    /// and answering it.
+    ///
+    /// # Panics
+    ///
+    /// When a seed decides the fates.
+    pub fn script_pause(&self) {
+        self.push(Fate::Answer, (0, 1));
+    }
+
+    fn push(&self, fate: Fate, pauses: Pauses) {
         let mut state = self.state();
         match &mut state.driver {
-            Driver::Script(fates) => fates.push_back(fate),
+            Driver::Script(fates) => fates.push_back((fate, pauses)),
             Driver::Seed(_) => panic!("the seed should decide the fate, not the script"),
         }
     }
@@ -560,7 +574,7 @@ struct Write {
 #[derive(Debug)]
 enum Driver {
     Seed(Box<ChaCha8Rng>),
-    Script(VecDeque<Fate>),
+    Script(VecDeque<(Fate, Pauses)>),
 }
 
 /// An upload that was started.
@@ -634,7 +648,7 @@ type Pauses = (u32, u32);
 impl Driver {
     fn decide(&mut self, operation: Operation) -> (Fate, Pauses) {
         match self {
-            Self::Script(fates) => (fates.pop_front().unwrap_or(Fate::Answer), (0, 0)),
+            Self::Script(fates) => fates.pop_front().unwrap_or((Fate::Answer, (0, 0))),
             Self::Seed(rng) => {
                 let roll = rng.random_range(0..100);
                 let fate = match operation {

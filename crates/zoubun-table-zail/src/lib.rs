@@ -34,7 +34,9 @@
 //! negates everything after that commit, and the producer reads the stream again from there.
 //!
 //! Any number of writers may try. Of two that write the same number, one commit counts, and the
-//! other writer gets [`CommitError::Conflict`] and must open the table again.
+//! other writer gets [`CommitError::Conflict`]. So does a writer whose commit was stored, if another
+//! went on from it before the first could confirm it. That commit counts. In both cases the writer
+//! must open the table again and go on from its new end, and never just send the rows again.
 //!
 //! # Reading
 //!

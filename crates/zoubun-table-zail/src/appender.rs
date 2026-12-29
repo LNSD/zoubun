@@ -494,10 +494,17 @@ pub enum AppendError {
 /// Why a commit did not succeed.
 #[derive(Debug, thiserror::Error)]
 pub enum CommitError {
-    /// Another writer committed. This commit does not count.
+    /// Another writer committed. This commit may count
     ///
-    /// Open the table again and go on from its new end.
-    #[error("Another writer holds entry {seq} or a later one")]
+    /// It does not if the other writer took its number. It does if the other writer went on from it
+    /// before this one could confirm it, and then readers see its rows.
+    ///
+    /// Open the table again and read the stream on from its new end, which is right in both cases.
+    /// Sending the same rows again at that end can store them twice.
+    #[error(
+        "Another writer holds entry {seq} or a later one, so this commit may count: \
+         open the table again and go on from its end"
+    )]
     Conflict {
         /// The number that this commit was to have
         seq: Seq,

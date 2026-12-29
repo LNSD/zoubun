@@ -5,15 +5,24 @@ version.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+anyhow = "1.0"
+bytes = "1.12"
+serde_json = "1.0"
+tempfile = "3.27"
+tokio = { version = "1.55", features = ["process", "time"] }
+zoubun-extractor-evm-rpc = { path = "../crates/zoubun-extractor-evm-rpc" }
+
 [dev-dependencies]
 arrow-array = { version = "60.3", default-features = false }
 arrow-schema = { version = "60.3", default-features = false }
-bytes = "1.12"
+async-trait = "0.1"
 futures = "0.3"
+object_store = { version = "0.14", default-features = false, features = ["fs"] }
 rand = { version = "0.10", default-features = false, features = ["chacha"] }
-tokio = { version = "1.55", features = ["rt", "test-util", "time"] }
+ruint = { version = "1.21", default-features = false }
+tokio = { version = "1.55", features = ["macros", "rt", "sync", "test-util", "time"] }
 zoubun-diff = { path = "../crates/zoubun-diff" }
-zoubun-extractor-evm-rpc = { path = "../crates/zoubun-extractor-evm-rpc" }
 zoubun-extractor-evm-rpc-testing = { path = "../crates/zoubun-extractor-evm-rpc-testing" }
 zoubun-file-store = { path = "../crates/zoubun-file-store" }
 zoubun-file-store-testing = { path = "../crates/zoubun-file-store-testing" }

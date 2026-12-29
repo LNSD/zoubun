@@ -1,6 +1,9 @@
 //! Requests that fail, or succeed and report that they failed.
 
-use std::sync::Arc;
+use std::{
+    pin::pin,
+    sync::Arc,
+};
 
 use object_store::ObjectStore;
 use zoubun_file_store::meta::Seq;
@@ -218,6 +221,39 @@ async fn append_with_publishes_that_keep_failing_ends_unresolved() {
 }
 
 #[tokio::test]
+async fn append_with_a_rival_that_builds_on_it_reports_that_it_may_count() {
+    //* Given
+    let (store, backend) = faulty();
+    let mut first = appender(&backend, 1).await;
+    let (row_10, row_20) = ([(10, "alice", 1, 1)], [(20, "bob", 1, 1)]);
+    // The upload is answered, and the publish waits after entry 2 is stored.
+    script(&store, [Fate::Answer]);
+    store.script_pause();
+    let mut append = pin!(first.append(step(0, &row_10)));
+    assert!(
+        futures::poll!(append.as_mut()).is_pending(),
+        "entry 2 should be stored and not answered"
+    );
+    let mut rival = appender(&backend, 2).await;
+    let built = rival.append(step(1, &row_20)).await;
+    assert_eq!(built.expect("the rival should commit").seq, seq(3));
+
+    //* When
+    let result = append.await;
+
+    //* Then
+    let rows = raw(&table(&backend).await, 1, 3).await;
+    assert_eq!(rows, keyed(&[row_10[0], row_20[0]]), "both commits count");
+    let Err(AppendError::Commit(err @ CommitError::Conflict { seq: at_seq })) = result else {
+        panic!("the overtaken writer should get a conflict, not {result:?}");
+    };
+    assert_eq!(at_seq, seq(2));
+    assert!(err.to_string().contains("this commit may count"), "{err}");
+    let reopened = appender(&backend, 3).await;
+    assert_eq!(reopened.end(), &at(2), "the new end covers both commits");
+}
+
+#[tokio::test]
 async fn resume_with_a_lost_reply_to_an_upload_negates_every_row_once() {
     //* Given
     let (store, backend) = faulty();
@@ -301,7 +337,7 @@ mod protocol {
 
         //* Then
         assert_eq!(action, Action::Fail(Failure::Conflict(seq(2))));
-        assert_eq!(committer.tip().seq, seq(1), "the commit does not count");
+        assert_eq!(committer.tip().seq, seq(1), "the writer does not go on");
     }
 
     #[test]

@@ -328,10 +328,11 @@ pub struct Undo {
     pub files: Vec<FileRecord>,
 }
 
-/// Why a commit ended without counting.
+/// Why a commit ended without being known to count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Failure {
-    /// Another writer holds the number, or a higher one.
+    /// Another writer holds the number, or a higher one. With a higher one, the commit may be in the
+    /// log and count.
     Conflict(Seq),
     /// A file could not be stored. The writer can go on.
     Upload,

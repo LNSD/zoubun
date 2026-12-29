@@ -11,11 +11,11 @@ use reqwest::{
 
 /// How long a shared connection may be silent, with requests open, until the node is asked for a sign
 /// of life.
-const SILENCE: Duration = Duration::from_secs(10);
+pub(super) const SILENCE: Duration = Duration::from_secs(10);
 
 /// How long that sign may take. With [`SILENCE`], less than a request may take by default, so that a
 /// request which finds the connection dead fails with it and is repeated on a new one.
-const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
+pub(super) const SIGN_OF_LIFE: Duration = Duration::from_secs(10);
 
 /// Carries one JSON-RPC request to a node.
 ///
@@ -25,7 +25,7 @@ pub trait Transport: Send + Sync {
     fn send(&self, body: Bytes) -> impl Future<Output = Result<Bytes, TransportError>> + Send;
 }
 
-/// Why a [`Transport`] brought no reply.
+/// Why a [`Transport`] brought no reply, or a [subscription](super::NewHeads) no notification.
 ///
 /// Opaque on purpose: the client reads only whether to try again, and the messages.
 // A deliberate exception to the ban on erased errors: no caller above the seam matches on what went
@@ -141,18 +141,23 @@ impl Transport for HttpTransport {
         if status.is_success() {
             return reply.bytes().await.map_err(failed);
         }
-        let err = StatusError(status);
-        Err(match status {
-            StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => {
-                TransportError::transient(err)
-            }
-            _ if status.is_server_error() => TransportError::transient(err),
-            _ => TransportError::permanent(err),
-        })
+        Err(status_error(status))
     }
 }
 
-/// The node answered with an HTTP status that is not a success
+/// The failure that an HTTP status other than the wanted one is.
+pub(super) fn status_error(status: StatusCode) -> TransportError {
+    let err = StatusError(status);
+    match status {
+        StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS => {
+            TransportError::transient(err)
+        }
+        _ if status.is_server_error() => TransportError::transient(err),
+        _ => TransportError::permanent(err),
+    }
+}
+
+/// The node answered with another HTTP status than the one that was needed
 #[derive(Debug, thiserror::Error)]
 #[error("the node answered with HTTP status {0}")]
 struct StatusError(StatusCode);

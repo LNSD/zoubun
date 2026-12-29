@@ -61,7 +61,8 @@
 //!   `zoubun-diff` finds forks and says what to take back. Nothing here decides about a fork. Each
 //!   block becomes one commit, also one without rows. The tails look at the chain together, in
 //!   rounds, and share what a round reads. The next round reads anew, so a replaced block never comes
-//!   out of memory. Between two rounds is the [`poll_interval`](Config::poll_interval).
+//!   out of memory. Between two rounds is the [`poll_interval`](Config::poll_interval), or less if
+//!   the node [tells of a new head](#new-heads).
 //!
 //! Every queue in between is short. When commits are slow, reading waits, and a table that is slower
 //! than the others holds them back. No more than [`max_requests`](rpc::Options::max_requests)
@@ -85,6 +86,19 @@
 //! final. Then the table goes on with what that commit left. The replaced blocks are never asked for,
 //! and neither is history that a table has. If even the settled commit is not on the chain, the run
 //! stops before it writes to any table.
+//!
+//! # New heads
+//!
+//! With [`Options::new_heads`](rpc::Options::new_heads) the extractor also subscribes to the new heads
+//! of the node. A notification starts the next round at once, and those that come during a round start
+//! one more. That is all: the round reads the head and the blocks as every other does, and the poll
+//! goes on underneath. A subscription that is silent, wrong or gone costs only the time to the next
+//! poll.
+//!
+//! A subscription that ends is opened again, after waits that grow up to
+//! [`max_restart_delay`](Config::max_restart_delay) and begin anew after a notification. Each end is
+//! logged as a warning. If the node refuses the very first attempt, that is logged once, and the run
+//! only polls. No failure of a subscription ends the run.
 //!
 //! # When the node is out of reach
 //!
@@ -145,6 +159,7 @@ mod decode;
 mod extractor;
 mod finality;
 mod frontier;
+mod heads;
 mod link;
 mod logging;
 pub mod nested;

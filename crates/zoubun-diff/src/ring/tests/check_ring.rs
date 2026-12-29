@@ -1,5 +1,8 @@
 //! Model check of the ring: every order of its writer's and readers' steps, within the bounds of
 //! [`World`].
+//!
+//! The invariants judge a state. Whether a replacement had to be refused is about a call, so it is
+//! compared here with the [`Witness`], which has every entry there ever was and no slots.
 
 use std::num::NonZeroUsize;
 
@@ -13,6 +16,7 @@ use crate::ring::{
     Length,
     Link,
     Released,
+    ReplaceRefused,
     Settled,
     Start,
     invariants::{
@@ -84,6 +88,35 @@ impl World {
         }
         paths
     }
+
+    /// The place of the entry whose slot the next one takes, if there were that many.
+    fn overwritten(&self, state: &State) -> Option<usize> {
+        state.witness.written().len().checked_sub(self.length)
+    }
+
+    /// The place of the newest live entry that `link` follows and that is not behind the anchor.
+    fn parent_of(state: &State, link: &Path) -> Option<usize> {
+        let anchor = state.ring.anchor().seq.get();
+        let written = state.witness.written().iter().enumerate();
+        let mut live = written.filter(|(_, entry)| entry.orphaned_by.is_none());
+        live.rfind(|(place, entry)| *place as u64 >= anchor && link.follows(&entry.link))
+            .map(|(place, _)| place)
+    }
+
+    /// Why the ring has to refuse to replace what comes after `parent`, if it has to.
+    fn refusal(&self, state: &State, parent: usize) -> Option<ReplaceRefused> {
+        let written = state.witness.written();
+        let is_replaced = |place: usize| place > parent && written[place].orphaned_by.is_none();
+        if state.ring.left().len() > 0 {
+            Some(ReplaceRefused::Unfinished)
+        } else if !(0..written.len()).any(is_replaced) {
+            Some(ReplaceRefused::NothingReplaced)
+        } else if self.overwritten(state).is_some_and(is_replaced) {
+            Some(ReplaceRefused::OutOfReach)
+        } else {
+            None
+        }
+    }
 }
 
 impl Model for World {
@@ -148,10 +181,23 @@ impl Model for World {
                 next.taken += 1;
             }
             Happening::Replace(entries) => {
-                let parent = next.ring.find(&entries[0])?;
+                let parent = next.ring.find(&entries[0]);
+                assert_eq!(
+                    parent.map(|parent| parent.get() as usize),
+                    Self::parent_of(last, &entries[0]),
+                    "the parent should be found if it can be replaced after: {last:?}"
+                );
+                let parent = parent?;
+                let refusal = self.refusal(last, parent.get() as usize);
                 next.taken += entries.len();
                 let entries = entries.into_iter().map(|link| (link, None)).collect();
-                if next.ring.replace(parent, entries).is_err() {
+                let result = next.ring.replace(parent, entries);
+                assert_eq!(
+                    result.err(),
+                    refusal,
+                    "only what has to be refused should be: {last:?}"
+                );
+                if result.is_err() {
                     assert_eq!(next.ring, last.ring, "a refusal should change nothing");
                     return None;
                 }
@@ -263,6 +309,8 @@ check_instances! {
     ring_with_three_slots_and_three_readers_keeps_the_invariants: 3, 3, 2, 4;
     #[ignore = "large bound"]
     ring_with_four_slots_and_more_writes_keeps_the_invariants: 4, 2, 2, 5;
+    #[ignore = "large bound"]
+    ring_with_four_slots_and_deeper_tree_keeps_the_invariants: 4, 2, 3, 4;
     #[ignore = "large bound"]
     ring_with_four_slots_and_three_readers_keeps_the_invariants: 4, 3, 2, 4;
 }

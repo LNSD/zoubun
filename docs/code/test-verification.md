@@ -57,7 +57,7 @@ A model check is exhaustive within its bounds. It is not a proof for every size,
 
 - **Kani** is allowed, not required, for a pure function over fixed-size data when its harness finishes in minutes. It needs very small bounds on heap data and an unwind bound on every loop, and it does not cover concurrency.
 - **Verus** is not used, because the core would have to be written in its subset of Rust.
-- **Quint** states the design of the protocol, beside the check and not in its place: see [quint-spec](quint-spec.md).
+- **Quint** states what an outside system promises, or a design that has no core yet, beside the check and not in its place. [quint-spec](quint-spec.md) says when a specification is owed.
 
 ## Placement
 

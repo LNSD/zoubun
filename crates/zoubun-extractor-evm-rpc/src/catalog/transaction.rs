@@ -21,6 +21,7 @@ use super::field::{
     nullable,
     optional_quantity,
     required,
+    shared,
     timestamp,
     word,
 };
@@ -45,10 +46,10 @@ use crate::{
     },
 };
 
-pub static TRANSACTION: [Field; 26] = [
-    required!("block_hash": BlockHash, GetBlock, transactions, |row| Ok(row.header.link().hash)),
-    required!("block_num": BlockNum, GetBlock, transactions, |row| Ok(row.header.link().number)),
-    required!("timestamp": Timestamp, GetBlock, transactions, |row| timestamp(row.header)),
+pub static TRANSACTION: [Field; 31] = [
+    shared!(block_num: BlockNum, transactions, |row| Ok(row.header.link().number)),
+    shared!(block_hash: BlockHash, transactions, |row| Ok(row.header.link().hash)),
+    shared!(timestamp: Timestamp, transactions, |row| timestamp(row.header)),
     required!("tx_index": u32, GetBlock, transactions, |row| Ok(row.index)),
     required!("tx_hash": TxHash, GetBlock, transactions, |row| Ok(row.raw.hash.0)),
     nullable!("to": Address, GetBlock, transactions, |row| Ok(row.raw.to.map(|to| to.0))),
@@ -96,6 +97,21 @@ pub static TRANSACTION: [Field; 26] = [
     nullable!("authorization_list": List<Authorization>, GetBlock, transactions, |row| {
         let items = row.raw.authorization_list.as_deref();
         items.map(authorization_list).transpose()
+    }),
+    required!("cumulative_gas_used": u64, GetReceipts, transactions, |row| {
+        Ok(row.receipt().cumulative_gas_used.0)
+    }),
+    nullable!("effective_gas_price": Quantity, GetReceipts, transactions, |row| {
+        optional_quantity("effectiveGasPrice", row.receipt().effective_gas_price)
+    }),
+    nullable!("contract_address": Address, GetReceipts, transactions, |row| {
+        Ok(row.receipt().contract_address.map(|address| address.0))
+    }),
+    nullable!("blob_gas_used": u64, GetReceipts, transactions, |row| {
+        Ok(row.receipt().blob_gas_used.map(|gas| gas.0))
+    }),
+    nullable!("blob_gas_price": Quantity, GetReceipts, transactions, |row| {
+        optional_quantity("blobGasPrice", row.receipt().blob_gas_price)
     }),
 ];
 

@@ -86,6 +86,22 @@ impl PartialEq for Field {
     }
 }
 
+/// An entry for a column that all tables share. Its name and type are those of its module in
+/// `zoubun_schema::block`.
+macro_rules! shared {
+    ($column:ident: $type:ty, $rows:ident, $value:expr) => {
+        $crate::catalog::field::Field {
+            name: zoubun_schema::block::$column::NAME,
+            nullable: false,
+            method: $crate::catalog::field::Method::GetBlock,
+            data_type: zoubun_schema::block::$column::data_type,
+            convert: |block| {
+                $crate::catalog::field::required_column::<$type, _>($rows(block).map($value))
+            },
+        }
+    };
+}
+
 /// An entry whose value is there in every row: the name and type of the column, the call that
 /// supplies it, the rows of a block, and the value of one of them.
 macro_rules! required {
@@ -119,6 +135,7 @@ macro_rules! nullable {
 
 pub(super) use nullable;
 pub(super) use required;
+pub(super) use shared;
 
 pub fn required_column<T, V>(
     values: impl Iterator<Item = Result<V, ContentError>>,

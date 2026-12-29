@@ -8,17 +8,30 @@ and one that the receipts supply with `eth_getBlockReceipts`.
 A column is null only where the chain has no value: a field of a later upgrade in an older block, or
 a field that other kinds of transaction have. An empty list or empty bytes are a value.
 
-There are no fields for the withdrawals, the uncle hashes and the size of a block, for the address
-of a created contract, the cumulative gas and the blob gas of a receipt, or for what the
-transactions of only some networks have, such as deposits of a rollup.
+Every kind of row begins with `block_num`, `block_hash` and `timestamp`, which are the shared columns
+of [`zoubun_schema::block`]. Every schema has to begin with them too. So a row of any table says which
+block it belongs to, also when two blocks have one number.
+
+There are no fields for the withdrawals of a block, for the headers of its uncles, for the bloom
+filter of a receipt, or for what the transactions of only some networks have, such as deposits of a
+rollup.
+
+These fields differ from the EVM schema of zoubun's predecessor:
+
+- The three shared columns come first and in one order. There, `blocks` began with `block_num` and
+  `timestamp`, and the other tables with `block_hash`.
+- The hash of a block is `block_hash` in every table. There it was `hash` in `blocks`.
+- A block also has `size`, `ommers` and `tx_count`.
+- A transaction also has `cumulative_gas_used`, `effective_gas_price`, `contract_address`,
+  `blob_gas_used` and `blob_gas_price`.
 
 ## A block
 
 | Field | Type | Null | Supplied by | |
 |---|---|---|---|---|
 | `block_num` | UInt64 | no | block | The height of the block. |
+| `block_hash` | FixedSizeBinary(32) | no | block | The hash of the block itself. |
 | `timestamp` | Timestamp(ns, "UTC") | no | block | When the block was produced. |
-| `hash` | FixedSizeBinary(32) | no | block | The hash of the block itself. |
 | `parent_hash` | FixedSizeBinary(32) | no | block | The hash of the block before it. |
 | `ommers_hash` | FixedSizeBinary(32) | no | block | The hash of the list of uncles. |
 | `miner` | FixedSizeBinary(20) | no | block | The account that receives the fees. |
@@ -39,13 +52,16 @@ transactions of only some networks have, such as deposits of a rollup.
 | `excess_blob_gas` | UInt64 | yes | block | The blob gas above the target, carried from block to block. Null before Cancun. |
 | `parent_beacon_root` | FixedSizeBinary(32) | yes | block | The root of the parent beacon block. Null before Cancun. |
 | `requests_hash` | FixedSizeBinary(32) | yes | block | The hash of the requests to the beacon chain. Null before Prague. |
+| `size` | UInt64 | yes | block | The size of the encoded block in bytes. Null if the node does not report it. |
+| `ommers` | list of FixedSizeBinary(32) | no | block | The hashes of the uncles. Empty if there are none. |
+| `tx_count` | UInt32 | no | block | How many transactions the block has. |
 
 ## A transaction
 
 | Field | Type | Null | Supplied by | |
 |---|---|---|---|---|
-| `block_hash` | FixedSizeBinary(32) | no | block | The hash of the block that holds the transaction. |
-| `block_num` | UInt64 | no | block | The height of that block. |
+| `block_num` | UInt64 | no | block | The height of the block that holds the transaction. |
+| `block_hash` | FixedSizeBinary(32) | no | block | The hash of that block. |
 | `timestamp` | Timestamp(ns, "UTC") | no | block | When that block was produced. |
 | `tx_index` | UInt32 | no | block | The position in the block, from 0. |
 | `tx_hash` | FixedSizeBinary(32) | no | block | The hash of the transaction. |
@@ -70,6 +86,11 @@ transactions of only some networks have, such as deposits of a rollup.
 | `access_list` | list of [`AccessListItem`](nested::AccessListItem) | yes | block | The storage declared in advance. Null if the type has no such list. |
 | `blob_versioned_hashes` | list of FixedSizeBinary(32) | yes | block | The versioned hashes of the blobs. Null if the type has no such list. |
 | `authorization_list` | list of [`Authorization`](nested::Authorization) | yes | block | The delegations of EIP-7702. Null if the type has no such list. |
+| `cumulative_gas_used` | UInt64 | no | receipts | The gas used in the block up to and including the transaction. |
+| `effective_gas_price` | Decimal128(38, 0) | yes | receipts | The wei per gas that the sender paid. Null if the node does not report it. |
+| `contract_address` | FixedSizeBinary(20) | yes | receipts | The contract that the transaction created. Null if it creates none. |
+| `blob_gas_used` | UInt64 | yes | receipts | The blob gas the transaction used. Null unless it carries blobs. |
+| `blob_gas_price` | Decimal128(38, 0) | yes | receipts | The price per blob gas in wei, as the node reports it. Null if it reports none. Some nodes report one for every transaction, so `blob_gas_used` or `type` tells which carry blobs. |
 
 ## A log
 
@@ -77,8 +98,8 @@ A table of logs always needs the receipts, whatever its columns are.
 
 | Field | Type | Null | Supplied by | |
 |---|---|---|---|---|
-| `block_hash` | FixedSizeBinary(32) | no | block | The hash of the block that holds the log. |
-| `block_num` | UInt64 | no | block | The height of that block. |
+| `block_num` | UInt64 | no | block | The height of the block that holds the log. |
+| `block_hash` | FixedSizeBinary(32) | no | block | The hash of that block. |
 | `timestamp` | Timestamp(ns, "UTC") | no | block | When that block was produced. |
 | `tx_hash` | FixedSizeBinary(32) | no | receipts | The hash of the transaction that emitted the log. |
 | `tx_index` | UInt32 | no | receipts | The position of that transaction in the block, from 0. |

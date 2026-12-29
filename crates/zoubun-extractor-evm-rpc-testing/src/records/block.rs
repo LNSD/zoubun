@@ -9,7 +9,10 @@ use zoubun_schema::{
         Digest,
         Timestamp,
     },
-    typed_arrow,
+    typed_arrow::{
+        self,
+        List,
+    },
 };
 
 /// The header of a block.
@@ -17,10 +20,10 @@ use zoubun_schema::{
 pub struct Block {
     /// The height of the block.
     pub block_num: BlockNum,
+    /// The hash of the block itself.
+    pub block_hash: BlockHash,
     /// When the block was produced.
     pub timestamp: Timestamp,
-    /// The hash of the block itself.
-    pub hash: BlockHash,
     /// The hash of the block before it.
     pub parent_hash: BlockHash,
     /// The hash of the list of uncles.
@@ -61,4 +64,10 @@ pub struct Block {
     pub parent_beacon_root: Option<Digest>,
     /// The hash of the requests to the beacon chain. Null before Prague.
     pub requests_hash: Option<Digest>,
+    /// The size of the encoded block in bytes. Null if the node does not report it.
+    pub size: Option<u64>,
+    /// The hashes of the uncles. Empty if there are none.
+    pub ommers: List<BlockHash>,
+    /// How many transactions the block has.
+    pub tx_count: u32,
 }

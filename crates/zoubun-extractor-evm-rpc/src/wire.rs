@@ -149,6 +149,8 @@ pub struct RawHeader {
     pub excess_blob_gas: Option<Hex<u64>>,
     pub parent_beacon_block_root: Option<Hex<Digest>>,
     pub requests_hash: Option<Hex<Digest>>,
+    pub size: Option<Hex<u64>>,
+    pub uncles: Vec<Hex<BlockHash>>,
 }
 
 impl RawHeader {
@@ -219,6 +221,11 @@ pub struct RawReceipt {
     pub gas_used: Hex<u64>,
     pub status: Option<Hex<u64>>,
     pub root: Option<Hex<Digest>>,
+    pub cumulative_gas_used: Hex<u64>,
+    pub effective_gas_price: Option<Hex<U256>>,
+    pub contract_address: Option<Hex<Address>>,
+    pub blob_gas_used: Option<Hex<u64>>,
+    pub blob_gas_price: Option<Hex<U256>>,
     pub logs: Vec<RawLog>,
 }
 

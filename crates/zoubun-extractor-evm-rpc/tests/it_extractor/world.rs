@@ -1,6 +1,7 @@
 //! A node, a store, and one extractor at a time between them.
 
 use std::{
+    collections::BTreeMap,
     num::NonZeroUsize,
     sync::{
         Arc,
@@ -48,6 +49,7 @@ use zoubun_table_zail::{
     TableDeclaration,
     WriterSetup,
     entry::{
+        ColumnBounds,
         FIRST,
         Source,
         WriterId,
@@ -323,6 +325,16 @@ impl World {
             }
         }
         stored
+    }
+
+    /// The bounds that each file of the table is stored with.
+    pub async fn bounds(&self, table: &TableConfig) -> Vec<BTreeMap<String, ColumnBounds>> {
+        let opened = self.tables().open::<Zail>(&table.name).await;
+        let opened = opened.expect("the table should be found by its name");
+        let files = opened.files(FIRST, opened.head());
+        let files = files.expect("the head should be known").into_iter();
+        let bounds = files.map(|file| file.record.stats.expect("a file should have bounds"));
+        bounds.collect()
     }
 
     /// The three default tables.

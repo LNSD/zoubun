@@ -59,7 +59,7 @@ impl BlockRows {
     pub fn link(&self) -> Link {
         Link {
             number: self.header.block_num,
-            hash: self.header.hash,
+            hash: self.header.block_hash,
             parent_hash: self.header.parent_hash,
         }
     }
@@ -133,10 +133,11 @@ impl Chain {
     /// Adds a block with this many transactions.
     pub fn mine(&mut self, transactions: usize) {
         let parent = self.view.canonical.last();
-        let parent = parent.map_or(BlockHash::new([0; 32]), |parent| parent.header.hash);
+        let parent = parent.map_or(BlockHash::new([0; 32]), |parent| parent.header.block_hash);
         let number = self.view.canonical.len() as u64;
         let block = Arc::new(rows(&mut self.rng, number, parent, transactions));
-        self.every.insert(block.header.hash, Arc::clone(&block));
+        self.every
+            .insert(block.header.block_hash, Arc::clone(&block));
         self.view.canonical.push(block);
     }
 
@@ -221,7 +222,7 @@ fn rows(
         block_num: BlockNum::new(number),
         timestamp: Timestamp::from_block_secs(seconds, BlockNum::new(number))
             .expect("the time should be in range"),
-        hash: bytes(rng),
+        block_hash: bytes(rng),
         parent_hash,
         ommers_hash: bytes(rng),
         miner: bytes(rng),
@@ -242,6 +243,10 @@ fn rows(
         excess_blob_gas: Some(rng.random()),
         parent_beacon_root: Some(bytes(rng)),
         requests_hash: rng.random_bool(0.5).then(|| bytes(rng)),
+        // By the number, so that the first few blocks have uncles and none, a size and none.
+        size: (number % 4 != 3).then(|| rng.random()),
+        ommers: (0..number % 3).map(|_| bytes(rng)).collect(),
+        tx_count: transactions as u32,
     };
     let transactions: Vec<_> = (0..transactions)
         .map(|index| transaction(rng, &header, index as u32))
@@ -253,7 +258,7 @@ fn rows(
             let topics = rng.random_range(0..5);
             let mut topic = |place| (place < topics).then(|| bytes(rng));
             logs.push(Log {
-                block_hash: header.hash,
+                block_hash: header.block_hash,
                 block_num: header.block_num,
                 timestamp: header.timestamp,
                 tx_hash: transaction.tx_hash,
@@ -281,7 +286,7 @@ fn transaction(rng: &mut ChaCha8Rng, block: &Block, tx_index: u32) -> Transactio
     let tx_type = kind.saturating_sub(1) as i32;
     let priced = tx_type >= 2;
     Transaction {
-        block_hash: block.hash,
+        block_hash: block.block_hash,
         block_num: block.block_num,
         timestamp: block.timestamp,
         tx_index,
@@ -326,6 +331,12 @@ fn transaction(rng: &mut ChaCha8Rng, block: &Block, tx_index: u32) -> Transactio
                 s: bytes(rng),
             }])
         }),
+        // Not the sum that it is on a chain, so that no other column has the same value.
+        cumulative_gas_used: rng.random(),
+        effective_gas_price: (kind != 0).then(|| quantity(rng.random())),
+        contract_address: (kind == 1).then(|| bytes(rng)),
+        blob_gas_used: (tx_type == 3).then(|| rng.random()),
+        blob_gas_price: (tx_type == 3).then(|| quantity(rng.random())),
     }
 }
 

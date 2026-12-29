@@ -82,16 +82,20 @@ fn new_with_some_columns_asks_for_receipts_only_when_one_needs_them() {
     let cases = [
         (
             transaction,
-            vec!["timestamp", "nonce", "block_num"],
+            vec!["block_num", "block_hash", "timestamp", "nonce"],
             (true, false),
         ),
         (
             transaction,
-            vec!["block_num", "status", "timestamp"],
+            vec!["block_num", "block_hash", "timestamp", "status"],
             (true, true),
         ),
         // Which logs there are is known from the receipts alone.
-        (log, vec!["block_num", "timestamp"], (false, true)),
+        (
+            log,
+            vec!["block_num", "block_hash", "timestamp"],
+            (false, true),
+        ),
     ];
     for (kind, columns, (whole_transactions, receipts)) in cases {
         //* Given

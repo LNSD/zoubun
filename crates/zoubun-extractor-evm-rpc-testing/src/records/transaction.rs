@@ -29,10 +29,10 @@ use zoubun_schema::{
 /// A transaction in a block, with the outcome from its receipt.
 #[derive(Debug, Clone, PartialEq, typed_arrow::Record)]
 pub struct Transaction {
-    /// The hash of the block that holds the transaction.
-    pub block_hash: BlockHash,
-    /// The height of that block.
+    /// The height of the block that holds the transaction.
     pub block_num: BlockNum,
+    /// The hash of that block.
+    pub block_hash: BlockHash,
     /// When that block was produced.
     pub timestamp: Timestamp,
     /// The position in the block, from 0.
@@ -83,4 +83,14 @@ pub struct Transaction {
     pub blob_versioned_hashes: Option<List<Digest>>,
     /// The delegations of EIP-7702. Null if the type has no such list.
     pub authorization_list: Option<List<Authorization>>,
+    /// The gas used in the block up to and including the transaction.
+    pub cumulative_gas_used: u64,
+    /// The wei per gas that the sender paid. Null if the node does not report it.
+    pub effective_gas_price: Option<Quantity>,
+    /// The contract that the transaction created. Null if it creates none.
+    pub contract_address: Option<Address>,
+    /// The blob gas the transaction used. Null unless it carries blobs.
+    pub blob_gas_used: Option<u64>,
+    /// The price per blob gas in wei, as the node reports it. Null if it reports none.
+    pub blob_gas_price: Option<Quantity>,
 }

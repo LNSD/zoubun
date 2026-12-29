@@ -25,14 +25,15 @@ pub struct TableConfig {
     /// table has only its columns.
     pub kind: RowKind,
     /// The columns, without `_weight`. Each is a field of the [catalog](crate#the-fields) with the
-    /// type and nullability that it has there. `block_num` and `timestamp` must be among them.
+    /// type and nullability that it has there. The first three are `block_num`, `block_hash` and
+    /// `timestamp`, in this order.
     pub schema: SchemaRef,
 }
 
 /// What a table has one row for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowKind {
-    /// Each block, from its header
+    /// Each block
     Block,
     /// Each transaction, with its outcome
     Transaction,

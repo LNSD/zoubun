@@ -49,7 +49,7 @@ let ctx = TestCtxBuilder::new("my_test")
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `new` | `fn new(test_name: impl Into<String>) -> Self` | Create a builder with the given test name. Base directory is handled internally via `env!("CARGO_TARGET_TMPDIR")`. |
+| `new` | `fn new(test_name: impl Into<String>) -> Self` | Create a builder with the given test name. The directory is made in the temporary directory of the system. |
 | `build` | `fn build(self) -> anyhow::Result<TestCtx>` | Build the isolated test environment |
 
 ### `TestCtx`

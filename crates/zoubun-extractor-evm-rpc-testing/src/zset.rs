@@ -28,19 +28,14 @@ impl ZSet {
     ///
     /// When the last column is not an `Int64`.
     pub fn add(&mut self, batch: &RecordBatch) {
-        let weights = batch.column(batch.num_columns() - 1);
-        let weights = weights.as_primitive::<Int64Type>().values();
-        for (row, weight) in texts(batch, batch.num_columns() - 1)
-            .into_iter()
-            .zip(weights)
-        {
-            self.add_row(row, *weight);
+        for (row, weight) in weighted_rows(batch) {
+            self.add_row(row, weight);
         }
     }
 
     /// Adds each row of a batch without weights once.
     pub fn insert(&mut self, batch: &RecordBatch) {
-        for row in texts(batch, batch.num_columns()) {
+        for row in rows(batch) {
             self.add_row(row, 1);
         }
     }
@@ -63,6 +58,23 @@ impl ZSet {
             self.0.retain(|_, sum| *sum != 0);
         }
     }
+}
+
+/// The rows of a weighted batch and their weights, in the order of the batch.
+///
+/// # Panics
+///
+/// When the last column is not an `Int64`.
+pub fn weighted_rows(batch: &RecordBatch) -> Vec<(String, i64)> {
+    let columns = batch.num_columns() - 1;
+    let weights = batch.column(columns).as_primitive::<Int64Type>().values();
+    let rows = texts(batch, columns).into_iter();
+    rows.zip(weights.iter().copied()).collect()
+}
+
+/// The rows of a batch without weights, as [`weighted_rows`] gives them.
+pub fn rows(batch: &RecordBatch) -> Vec<String> {
+    texts(batch, batch.num_columns())
 }
 
 fn texts(batch: &RecordBatch, columns: usize) -> Vec<String> {

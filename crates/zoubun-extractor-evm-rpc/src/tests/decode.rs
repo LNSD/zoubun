@@ -41,10 +41,10 @@ use crate::{
     },
 };
 
-const BLOCK: [u8; 32] = [0xb0; 32];
-const TRANSACTIONS: [[u8; 32]; 2] = [[0xc0; 32], [0xc1; 32]];
+pub const BLOCK: [u8; 32] = [0xb0; 32];
+pub const TRANSACTIONS: [[u8; 32]; 2] = [[0xc0; 32], [0xc1; 32]];
 
-fn hex(bytes: [u8; 32]) -> String {
+pub fn hex(bytes: [u8; 32]) -> String {
     BlockHash::new(bytes).to_string()
 }
 
@@ -110,7 +110,7 @@ fn transactions() -> Value {
 }
 
 /// A block with those transactions.
-fn block_json() -> Value {
+pub fn block_json() -> Value {
     let hash = hex([1; 32]);
     json!({
         "number": "0x7",
@@ -134,7 +134,7 @@ fn block_json() -> Value {
     })
 }
 
-fn decode<T: serde::de::DeserializeOwned>(json: Value) -> T {
+pub fn decode<T: serde::de::DeserializeOwned>(json: Value) -> T {
     serde_json::from_value(json).expect("the JSON should have the fields")
 }
 
@@ -406,6 +406,7 @@ fn rows_with_a_value_that_no_column_holds_fails_only_for_its_field() {
             block.header,
             RawTransactions::Whole(block.transactions),
             Some(decode(answers["receipts"].take())),
+            None,
         );
         let block = block.expect("the parts should agree");
         let rows = |columns: &[&str]| {
@@ -447,7 +448,7 @@ fn new_with_a_transaction_elsewhere_and_no_receipts_fails() {
         let transactions = RawTransactions::Whole(block.transactions);
 
         //* When
-        let result = Extracted::new(block.header, transactions, None);
+        let result = Extracted::new(block.header, transactions, None, None);
 
         //* Then
         let err = result.expect_err("the transaction should be refused");
@@ -469,7 +470,7 @@ fn rows_with_fields_that_older_nodes_leave_out_reads_type_and_parity() {
         raw.remove(left_out);
         let block: RawBlock<RawTransaction> = decode(block);
         let transactions = RawTransactions::Whole(block.transactions);
-        let block = Extracted::new(block.header, transactions, None);
+        let block = Extracted::new(block.header, transactions, None, None);
         let block = block.expect("the block should agree");
         let columns = ["block_num", "block_hash", "timestamp", "type", "v_parity"];
         let table = with_columns(RowKind::Transaction, &columns);
@@ -521,7 +522,7 @@ fn rows_with_uncles_a_creation_and_a_blob_reads_each_value_from_its_field() {
     }
     let block: RawBlock<_> = decode(whole);
     let transactions = RawTransactions::Whole(block.transactions);
-    let block = Extracted::new(block.header, transactions, Some(decode(outcomes)));
+    let block = Extracted::new(block.header, transactions, Some(decode(outcomes)), None);
     let block = block.expect("the parts should agree");
     let prefix = ["block_num", "block_hash", "timestamp"];
     let table = |name: &str, kind, columns: &[&str]| TableConfig {

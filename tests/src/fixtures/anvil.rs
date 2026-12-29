@@ -51,6 +51,11 @@ const RECEIVER: &str = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8";
 /// The contract is `CALLDATACOPY(0, 0, size); LOG2(0, size, calldata[0], caller); LOG0(0, size)`.
 const EMITTER_CODE: &str = "0x6d365f5f37335f35365fa2365fa0005f52600e6012f3";
 
+/// Creates nothing: it calls [`EMITTER`] and then reverts, which undoes the call.
+///
+/// The code is `CALL(gas, EMITTER, 0, 0, 0, 0, 0); REVERT(0, 0)`.
+const UNDOING_CODE: &str = "0x5f5f5f5f5f735fbdb2315678afecb367f032d93f642f64180aa35af15f5ffd";
+
 /// Where the first transaction of [`SENDER`] puts a contract.
 const EMITTER: &str = "0x5fbdb2315678afecb367f032d93f642f64180aa3";
 
@@ -66,6 +71,8 @@ pub enum Tx {
     Transfer(u64),
     /// A call with an access list that emits two logs, with this number in both.
     Emit(u64),
+    /// A create that calls the contract of [`Emit`](Self::Emit) and then reverts.
+    UndoneCall,
 }
 
 impl Tx {
@@ -87,6 +94,7 @@ impl Tx {
                     "storageKeys": [format!("0x{number:064x}")],
                 }],
             }),
+            Self::UndoneCall => json!({ "data": UNDOING_CODE }),
         };
         for (name, value) in fields.as_object().into_iter().flatten() {
             request[name] = value.clone();

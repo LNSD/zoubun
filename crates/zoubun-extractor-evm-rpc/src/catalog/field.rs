@@ -46,6 +46,8 @@ pub enum Method {
     GetBlock,
     /// `eth_getBlockReceipts`
     GetReceipts,
+    /// `trace_block`
+    TraceBlock,
 }
 
 /// A field that a column can be made of.

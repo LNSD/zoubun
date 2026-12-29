@@ -603,7 +603,7 @@ impl World {
 fn why_not_started(err: &StartError) -> Option<&'static str> {
     match err {
         StartError::ReadChain(_) | StartError::Head(_) => Some(NODE_FAILED),
-        StartError::Plan(_) | StartError::OtherChain { .. } => None,
+        StartError::Plan(_) | StartError::OtherChain { .. } | StartError::Traces(_) => None,
         StartError::Table { source, .. } => match &**source {
             PrepareError::Create(_) => Some(STORE_FAILED),
             PrepareError::ResumePoint(ResumePointError::Block(_)) => Some(NODE_FAILED),

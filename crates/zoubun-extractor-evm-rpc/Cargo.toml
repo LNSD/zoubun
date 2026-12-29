@@ -1,6 +1,6 @@
 [package]
 name = "zoubun-extractor-evm-rpc"
-description = "Follows an EVM chain over JSON-RPC and keeps its blocks, transactions and logs in ZAIL tables"
+description = "Follows an EVM chain over JSON-RPC and keeps its blocks, transactions, logs and optionally traces in ZAIL tables"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

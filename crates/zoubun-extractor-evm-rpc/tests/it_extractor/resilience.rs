@@ -10,10 +10,13 @@ use zoubun_extractor_evm_rpc::{
         TransportError,
     },
 };
-use zoubun_extractor_evm_rpc_testing::node::{
-    Ask,
-    Fault,
-    ScriptedNode,
+use zoubun_extractor_evm_rpc_testing::{
+    node::{
+        Ask,
+        Fault,
+        ScriptedNode,
+    },
+    tables::traces,
 };
 
 use crate::world::{
@@ -285,5 +288,32 @@ async fn run_with_a_reply_in_the_history_that_makes_no_sense_stops_at_once() {
         times_asked(&world, Ask::Block(3)),
         1,
         "it is not asked again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_with_the_check_for_traces_out_of_reach_at_a_restart_goes_on() {
+    //* Given
+    let mut world = World::new(&[1, 2, 3]);
+    world.config.tables.push(traces());
+    let outage = async {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        world.node.forget();
+        // The poll fails with all its retries, so the tables are opened again. Then the check fails
+        // for longer than its own retries.
+        world.node.fail(Ask::Latest, 7, Fault::Unreachable);
+        world.node.fail(Ask::TracesOfLatest, 10, Fault::Unreachable);
+        world.node.change(|chain| chain.mine(1));
+    };
+
+    //* When
+    tokio::join!(world.run_to([5; 4]), outage);
+
+    //* Then
+    world.assert_equals_chain().await;
+    assert_eq!(
+        times_asked(&world, Ask::TracesOfLatest),
+        11,
+        "the first answer comes after ten failures"
     );
 }

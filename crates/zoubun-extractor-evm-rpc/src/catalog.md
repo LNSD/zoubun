@@ -3,7 +3,8 @@
 What a column can be filled with, for each [kind of row](RowKind). The name, the type and whether it
 can be null are what a schema has to state. Tables are stored, so a change to one of them is a change
 to the format of existing files. A field that the block supplies comes with `eth_getBlockByNumber`,
-and one that the receipts supply with `eth_getBlockReceipts`.
+one that the receipts supply with `eth_getBlockReceipts`, and one that the traces supply with
+`trace_block`.
 
 A column is null only where the chain has no value: a field of a later upgrade in an older block, or
 a field that other kinds of transaction have. An empty list or empty bytes are a value.
@@ -110,3 +111,35 @@ A table of logs always needs the receipts, whatever its columns are.
 | `topic2` | FixedSizeBinary(32) | yes | receipts | The third topic. |
 | `topic3` | FixedSizeBinary(32) | yes | receipts | The fourth topic. |
 | `data` | Binary | no | receipts | The arguments that are not topics, ABI-encoded. |
+
+## A trace
+
+One row for each entry in the answer of `trace_block`, in its order. A table of traces always needs that
+call, whatever its columns are, and not every node [serves it](crate#what-traces-need).
+
+| Field | Type | Null | Supplied by | |
+|---|---|---|---|---|
+| `block_num` | UInt64 | no | block | The height of the block that holds the entry. |
+| `block_hash` | FixedSizeBinary(32) | no | block | The hash of that block. |
+| `timestamp` | Timestamp(ns, "UTC") | no | block | When that block was produced. |
+| `tx_hash` | FixedSizeBinary(32) | yes | traces | The hash of the transaction. Null for a reward. |
+| `tx_index` | UInt32 | yes | traces | The position of that transaction in the block, from 0. Null for a reward. |
+| `trace_index` | UInt32 | no | traces | The position of the entry in the answer for the block, from 0. |
+| `trace_address` | list of UInt32 | no | traces | The path from the top entry of the transaction. Empty at the top. |
+| `subtraces` | UInt32 | no | traces | How many entries are directly under this one. |
+| `type` | Utf8 | no | traces | `call`, `create`, `suicide` or `reward`. A self-destruct is `suicide`, whatever the node calls it. |
+| `call_type` | Utf8 | yes | traces | The kind of call, such as `call`, `delegatecall` or `staticcall`. Null unless it is a call. |
+| `from` | FixedSizeBinary(20) | yes | traces | The caller, the creator, or the contract that self-destructs. Null for a reward. |
+| `to` | FixedSizeBinary(20) | yes | traces | The account called, the one that gets the refund, or the author that is rewarded. Null for a create. |
+| `value` | Utf8 | no | traces | The wei sent, endowed, refunded or rewarded. It moved only if `status` is true, and a `delegatecall` moves none. |
+| `gas` | UInt64 | yes | traces | The gas given. Null for a self-destruct and a reward. |
+| `gas_used` | UInt64 | yes | traces | The gas used. Null if the node reports no result. |
+| `input` | Binary | yes | traces | The call data. Null unless it is a call. |
+| `init` | Binary | yes | traces | The code that creates the contract. Null unless it is a create. |
+| `output` | Binary | yes | traces | The bytes returned, also by an entry that reverted. Null if the node reports none. |
+| `code` | Binary | yes | traces | The code of the contract created. Null if the node reports none. |
+| `created_address` | FixedSizeBinary(20) | yes | traces | The contract created. Null if the node reports none. |
+| `creation_method` | Utf8 | yes | traces | The instruction that created it, such as `create` or `create2`. Null if the node does not report it. |
+| `reward_type` | Utf8 | yes | traces | What the reward is for, such as `block` or `uncle`. Null unless it is a reward. |
+| `error` | Utf8 | yes | traces | The text of the node for why the entry failed. Null also where only an entry above it failed. |
+| `status` | Boolean | no | traces | Whether the entry lasted: neither it nor an entry above it in the transaction has an `error`. For a reward, whether it has none itself. |

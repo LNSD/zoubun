@@ -89,7 +89,7 @@ pub struct Backfill {
     pub requests: NonZeroUsize,
     /// How many blocks one request asks for. More of them save round trips and compress better, and
     /// a slow block delays those in its request. Nodes limit how many calls a batch may have, and
-    /// each block is one, or two if a table needs receipts.
+    /// each block is one, and one more each if a table needs receipts or traces.
     pub request_blocks: NonZeroUsize,
     /// How many blocks of one partition may be ready and wait for a lower one that is late. A place
     /// is kept for each block that is asked for, so with fewer than `requests` times

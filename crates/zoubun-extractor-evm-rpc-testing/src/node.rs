@@ -47,6 +47,10 @@ pub enum Ask {
     Block(u64),
     /// The receipts of the block at a number
     Receipts(u64),
+    /// The traces of the block at a number
+    Traces(u64),
+    /// The traces of the newest block
+    TracesOfLatest,
 }
 
 /// How a batch is answered instead of truthfully.
@@ -76,6 +80,12 @@ pub enum Fault {
     ShortReceipts,
     /// With the receipts of a block that was replaced meanwhile
     OtherReceipts,
+    /// As if there were no traces of the block
+    NoTraces,
+    /// With only the traces that are of no transaction
+    OnlyRewards,
+    /// With the traces of a block that was replaced meanwhile
+    OtherTraces,
 }
 
 /// What happens when a call is made.
@@ -338,7 +348,11 @@ impl State {
             .unwrap_or(self.chain.now());
         let results = calls.iter().map(|call| {
             let result = result(view, self.chain_id, ask(call), is_whole(call), fault);
-            json!({ "jsonrpc": "2.0", "id": call["id"], "result": result })
+            let (field, result) = match result {
+                Ok(result) => ("result", result),
+                Err(error) => ("error", error),
+            };
+            json!({ "jsonrpc": "2.0", "id": call["id"], field: result })
         });
         let mut results: Vec<_> = results.collect();
         if fault == Some(Fault::LostAnswer) {
@@ -350,7 +364,14 @@ impl State {
     }
 }
 
-fn result(chain: &View, chain_id: u64, ask: Ask, whole: bool, fault: Option<Fault>) -> Value {
+/// The result of a call, or the error in its place.
+fn result(
+    chain: &View,
+    chain_id: u64,
+    ask: Ask,
+    whole: bool,
+    fault: Option<Fault>,
+) -> Result<Value, Value> {
     let block = |number: u64| {
         let block = chain.block(number);
         let block = block.filter(|_| fault != Some(Fault::NoBlock));
@@ -362,7 +383,7 @@ fn result(chain: &View, chain_id: u64, ask: Ask, whole: bool, fault: Option<Faul
         }
         json!(block)
     };
-    match ask {
+    Ok(match ask {
         Ask::ChainId => json!(json::number(chain_id)),
         Ask::Latest => json!(
             chain
@@ -389,7 +410,28 @@ fn result(chain: &View, chain_id: u64, ask: Ask, whole: bool, fault: Option<Faul
             }
             json!(receipts)
         }
+        Ask::Traces(number) => traces(chain, number, fault)?,
+        Ask::TracesOfLatest => traces(chain, chain.head(), fault)?,
+    })
+}
+
+fn traces(chain: &View, number: u64, fault: Option<Fault>) -> Result<Value, Value> {
+    let block = chain.block(number);
+    let Some(block) = block.filter(|_| fault != Some(Fault::NoTraces)) else {
+        // As Anvil does, where the other methods answer `null`.
+        return Err(json!({ "code": -32001, "message": "Resource not found" }));
+    };
+    let mut traces = json::traces(block);
+    match fault {
+        Some(Fault::OnlyRewards) => traces.retain(|trace| trace["type"] == "reward"),
+        Some(Fault::OtherTraces) => {
+            if let Some(last) = traces.last_mut() {
+                last["blockHash"] = json!(format!("{:#066x}", 7));
+            }
+        }
+        _ => {}
     }
+    Ok(json!(traces))
 }
 
 /// Whether a call asks for whole transactions.
@@ -411,6 +453,8 @@ fn ask(call: &Value) -> Ask {
         (Some("eth_getBlockByNumber"), Some("finalized")) => Ask::Finalized,
         (Some("eth_getBlockByNumber"), _) => Ask::Block(number()),
         (Some("eth_getBlockReceipts"), _) => Ask::Receipts(number()),
+        (Some("trace_block"), Some("latest")) => Ask::TracesOfLatest,
+        (Some("trace_block"), _) => Ask::Traces(number()),
         _ => panic!("an unexpected call: {call}"),
     }
 }

@@ -149,6 +149,43 @@ fn schema_with_log_returns_the_logs_table() {
     assert_eq!(*schema, expected, "the logs table should not change");
 }
 
+#[test]
+fn schema_with_trace_returns_the_traces_table() {
+    //* Given
+    let expected = Schema::new(vec![
+        Field::new("block_num", DataType::UInt64, false),
+        Field::new("block_hash", HASH, false),
+        Field::new("timestamp", utc_nanos(), false),
+        Field::new("tx_hash", HASH, true),
+        Field::new("tx_index", DataType::UInt32, true),
+        Field::new("trace_index", DataType::UInt32, false),
+        Field::new("trace_address", list(DataType::UInt32), false),
+        Field::new("subtraces", DataType::UInt32, false),
+        Field::new("type", DataType::Utf8, false),
+        Field::new("call_type", DataType::Utf8, true),
+        Field::new("from", ADDRESS, true),
+        Field::new("to", ADDRESS, true),
+        Field::new("value", DataType::Utf8, false),
+        Field::new("gas", DataType::UInt64, true),
+        Field::new("gas_used", DataType::UInt64, true),
+        Field::new("input", DataType::Binary, true),
+        Field::new("init", DataType::Binary, true),
+        Field::new("output", DataType::Binary, true),
+        Field::new("code", DataType::Binary, true),
+        Field::new("created_address", ADDRESS, true),
+        Field::new("creation_method", DataType::Utf8, true),
+        Field::new("reward_type", DataType::Utf8, true),
+        Field::new("error", DataType::Utf8, true),
+        Field::new("status", DataType::Boolean, false),
+    ]);
+
+    //* When
+    let schema = RowKind::Trace.schema();
+
+    //* Then
+    assert_eq!(*schema, expected, "the traces table should not change");
+}
+
 fn utc_nanos() -> DataType {
     DataType::Timestamp(TimeUnit::Nanosecond, Some("UTC".into()))
 }
@@ -169,7 +206,13 @@ fn fields_with_every_kind_of_row_are_as_documented() {
     });
 
     //* When
-    let fields = [RowKind::Block, RowKind::Transaction, RowKind::Log].map(RowKind::fields);
+    let kinds = [
+        RowKind::Block,
+        RowKind::Transaction,
+        RowKind::Log,
+        RowKind::Trace,
+    ];
+    let fields = kinds.map(RowKind::fields);
 
     //* Then
     let fields = fields.into_iter().flatten().map(|field| {
@@ -177,6 +220,7 @@ fn fields_with_every_kind_of_row_are_as_documented() {
         let method = match field.method {
             Method::GetBlock => "block",
             Method::GetReceipts => "receipts",
+            Method::TraceBlock => "traces",
         };
         let data_type = documented_type(&field.data_type());
         format!("| `{}` | {data_type} | {null} | {method}", field.name)

@@ -1,4 +1,4 @@
-//! Blocks and receipts as a node writes them.
+//! Blocks, receipts and traces as a node writes them.
 
 use ruint::aliases::U256;
 use serde_json::{
@@ -10,7 +10,10 @@ use zoubun_schema::block::Word;
 
 use crate::{
     chain::BlockRows,
-    records::Transaction,
+    records::{
+        Trace,
+        Transaction,
+    },
 };
 
 /// The result of `eth_getBlockByNumber`.
@@ -179,6 +182,72 @@ pub fn receipts(rows: &BlockRows) -> Vec<Value> {
         json
     };
     rows.transactions.iter().map(receipt).collect()
+}
+
+/// The result of `trace_block`.
+pub fn traces(rows: &BlockRows) -> Vec<Value> {
+    rows.traces.iter().map(trace).collect()
+}
+
+fn trace(row: &Trace) -> Value {
+    let action = match row.trace_type.as_str() {
+        "call" => json!({
+            "callType": row.call_type,
+            "from": row.from.map(|from| from.to_string()),
+            "to": row.to.map(|to| to.to_string()),
+            "value": big(row.value.get()),
+            "gas": row.gas.map(number),
+            "input": row.input.as_deref().map(data),
+        }),
+        "create" => json!({
+            "creationMethod": row.creation_method,
+            "from": row.from.map(|from| from.to_string()),
+            "value": big(row.value.get()),
+            "gas": row.gas.map(number),
+            "init": row.init.as_deref().map(data),
+        }),
+        "suicide" => json!({
+            "address": row.from.map(|from| from.to_string()),
+            "refundAddress": row.to.map(|to| to.to_string()),
+            "balance": big(row.value.get()),
+        }),
+        _ => json!({
+            "author": row.to.map(|to| to.to_string()),
+            "rewardType": row.reward_type,
+            "value": big(row.value.get()),
+        }),
+    };
+    let result = row.gas_used.map(|gas_used| {
+        let mut result = json!({ "gasUsed": number(gas_used) });
+        if let Some(output) = &row.output {
+            result["output"] = json!(data(output));
+        }
+        if let Some(code) = &row.code {
+            result["code"] = json!(data(code));
+        }
+        if let Some(address) = row.created_address {
+            result["address"] = json!(address.to_string());
+        }
+        result
+    });
+    // The positions are numbers, unlike in every other answer.
+    let mut json = json!({
+        "action": action,
+        "blockHash": row.block_hash.to_string(),
+        "blockNumber": row.block_num.get(),
+        "result": result,
+        "subtraces": row.subtraces,
+        "traceAddress": row.trace_address.values(),
+        "type": row.trace_type,
+    });
+    if let Some(hash) = row.tx_hash {
+        json["transactionHash"] = json!(hash.to_string());
+        json["transactionPosition"] = json!(row.tx_index);
+    }
+    if let Some(error) = &row.error {
+        json["error"] = json!(error);
+    }
+    json
 }
 
 pub fn number(value: u64) -> String {

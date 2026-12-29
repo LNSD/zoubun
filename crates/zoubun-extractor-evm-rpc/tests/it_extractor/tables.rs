@@ -21,6 +21,7 @@ use zoubun_extractor_evm_rpc_testing::{
     },
     tables::{
         defaults,
+        traces,
         with_columns,
     },
 };
@@ -31,7 +32,12 @@ use crate::world::{
     size,
 };
 
-const KINDS: [RowKind; 3] = [RowKind::Block, RowKind::Transaction, RowKind::Log];
+const KINDS: [RowKind; 4] = [
+    RowKind::Block,
+    RowKind::Transaction,
+    RowKind::Log,
+    RowKind::Trace,
+];
 
 fn asked_for_receipts(world: &World) -> bool {
     let asked = world.node.asked();
@@ -125,16 +131,17 @@ async fn run_with_columns_in_another_order_stores_exactly_those() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn run_with_default_tables_records_the_bounds_of_number_and_time() {
+async fn run_with_every_kind_of_table_records_the_bounds_of_number_and_time() {
     //* Given
-    let world = World::new(&[1, 1, 1]);
+    let mut world = World::new(&[1, 1, 1]);
+    world.config.tables.push(traces());
 
     //* When
     world.run_to_head().await;
 
     //* Then
     // The first block has no transaction, so only `blocks` has a row for it.
-    for (table, first) in world.config.tables.iter().zip([0, 1, 1]) {
+    for (table, first) in world.config.tables.iter().zip([0, 1, 1, 1]) {
         let files = world.bounds(table).await;
         for (column, lowest, highest) in [
             ("block_num", first, 3),

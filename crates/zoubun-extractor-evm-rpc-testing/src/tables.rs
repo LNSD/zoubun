@@ -21,6 +21,16 @@ pub fn defaults() -> Vec<TableConfig> {
     kinds.map(table).into()
 }
 
+/// The table `traces`, with its default schema.
+pub fn traces() -> TableConfig {
+    let kind = RowKind::Trace;
+    TableConfig {
+        name: "traces".parse().expect("the name should be valid"),
+        kind,
+        schema: kind.schema(),
+    }
+}
+
 /// A table with some of the default columns, in the order given.
 ///
 /// # Panics

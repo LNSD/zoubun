@@ -6,6 +6,7 @@
 mod block;
 mod field;
 mod log;
+mod trace;
 mod transaction;
 
 pub use self::{
@@ -16,5 +17,6 @@ pub use self::{
         Method,
     },
     log::LOG,
+    trace::TRACE,
     transaction::TRANSACTION,
 };

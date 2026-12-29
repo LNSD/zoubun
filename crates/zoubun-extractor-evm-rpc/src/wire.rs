@@ -229,6 +229,83 @@ pub struct RawReceipt {
     pub logs: Vec<RawLog>,
 }
 
+/// An entry of the call tree of a transaction, or a reward of the block.
+///
+/// Unlike everywhere else, the counts and positions are numbers in the JSON.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawTrace {
+    pub block_hash: Hex<BlockHash>,
+    /// Missing for a reward, as is the position.
+    pub transaction_hash: Option<Hex<TxHash>>,
+    pub transaction_position: Option<u32>,
+    pub trace_address: Vec<u32>,
+    pub subtraces: u32,
+    #[serde(flatten)]
+    pub action: RawAction,
+    pub result: Option<RawTraceResult>,
+    pub error: Option<String>,
+}
+
+/// What an entry did.
+#[derive(Debug, serde::Deserialize)]
+#[serde(tag = "type", content = "action", rename_all = "lowercase")]
+pub enum RawAction {
+    Call(RawCall),
+    Create(RawCreate),
+    #[serde(alias = "selfdestruct")]
+    Suicide(RawSuicide),
+    Reward(RawReward),
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawCall {
+    pub call_type: String,
+    pub from: Hex<Address>,
+    pub to: Hex<Address>,
+    pub value: Hex<U256>,
+    pub gas: Hex<u64>,
+    pub input: Hex<Vec<u8>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawCreate {
+    /// Missing on nodes that do not tell `create2` apart.
+    pub creation_method: Option<String>,
+    pub from: Hex<Address>,
+    pub value: Hex<U256>,
+    pub gas: Hex<u64>,
+    pub init: Hex<Vec<u8>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawSuicide {
+    pub address: Hex<Address>,
+    pub refund_address: Hex<Address>,
+    pub balance: Hex<U256>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawReward {
+    pub author: Hex<Address>,
+    pub reward_type: String,
+    pub value: Hex<U256>,
+}
+
+/// What came of a call or a create. One that failed can have a part of it.
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawTraceResult {
+    pub gas_used: Hex<u64>,
+    pub output: Option<Hex<Vec<u8>>>,
+    pub code: Option<Hex<Vec<u8>>>,
+    pub address: Option<Hex<Address>>,
+}
+
 /// An event in a receipt.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1,8 +1,8 @@
 //! What the node sent of one block, once everything in it agrees.
 //!
-//! A block and its receipts are two answers. Between them the chain can move, and behind one URL
-//! two nodes may answer. So the receipts are used only if they are those of the block. That kind of
-//! failure is a [`Contradiction`], which goes away when both are read again.
+//! A block, its receipts and its traces are separate answers. Between them the chain can move, and
+//! behind one URL two nodes may answer. So the others are used only if they are those of the block.
+//! That kind of failure is a [`Contradiction`], which goes away when all are read again.
 //!
 //! Nothing here knows a table. What was asked for is checked, whatever is made of it later.
 
@@ -16,6 +16,7 @@ use crate::wire::{
     Hex,
     RawHeader,
     RawReceipt,
+    RawTrace,
     RawTransaction,
     RawTransactions,
 };
@@ -27,6 +28,8 @@ pub struct Calls {
     pub whole_transactions: bool,
     /// The receipts, which are a call of their own.
     pub receipts: bool,
+    /// The traces, which are a call of their own as well.
+    pub traces: bool,
 }
 
 /// What the node sent for one block. Its parts agree with each other.
@@ -36,6 +39,8 @@ pub struct Extracted {
     pub transactions: RawTransactions,
     /// In the order of the transactions. `None` if they were not asked for.
     pub receipts: Option<Vec<RawReceipt>>,
+    /// In the order of the node. `None` if they were not asked for.
+    pub traces: Option<Vec<RawTrace>>,
 }
 
 impl Extracted {
@@ -44,6 +49,7 @@ impl Extracted {
         header: RawHeader,
         transactions: RawTransactions,
         receipts: Option<Vec<RawReceipt>>,
+        traces: Option<Vec<RawTrace>>,
     ) -> Result<Self, Contradiction> {
         let block = header.link().hash;
         let hashes = match &transactions {
@@ -51,10 +57,15 @@ impl Extracted {
             RawTransactions::Hashes(hashes) => hashes.iter().map(|hash| hash.0).collect(),
         };
         let receipts = receipts.map(|receipts| match_receipts(block, &hashes, receipts));
+        let receipts = receipts.transpose()?;
+        if let Some(traces) = &traces {
+            check_traces(block, &hashes, traces)?;
+        }
         Ok(Self {
             header,
             transactions,
-            receipts: receipts.transpose()?,
+            receipts,
+            traces,
         })
     }
 }
@@ -100,6 +111,30 @@ pub fn match_receipts(
     Ok(receipts)
 }
 
+/// Checks that `traces` can be those of `block`: each names it and, if the block has transactions, at
+/// least one trace is of one of them.
+///
+/// They do not say how many there should be, so one that is missing is not noticed.
+pub fn check_traces(
+    block: BlockHash,
+    transactions: &[TxHash],
+    traces: &[RawTrace],
+) -> Result<(), Contradiction> {
+    let elsewhere = (0..)
+        .zip(traces)
+        .find(|(_, trace)| trace.block_hash.0 != block);
+    if let Some((index, _)) = elsewhere {
+        return Err(Contradiction::Trace { index });
+    }
+    let mut named = traces.iter().filter_map(|trace| trace.transaction_hash);
+    if !transactions.is_empty() && !named.any(|hash| transactions.contains(&hash.0)) {
+        return Err(Contradiction::UntracedTransactions {
+            transactions: transactions.len(),
+        });
+    }
+    Ok(())
+}
+
 /// The hashes of the transactions of `block`, once each says that it is at its place in it.
 pub fn match_transactions(
     block: BlockHash,
@@ -135,6 +170,10 @@ pub enum Contradiction {
     /// The node has a block and not its receipts
     #[error("the node has block {0}, but not its receipts")]
     NoReceipts(BlockNum),
+
+    /// The node has a block and not its traces
+    #[error("the node has block {0}, but not its traces")]
+    NoTraces(BlockNum),
 
     /// The node names no finalized block
     ///
@@ -179,5 +218,19 @@ pub enum Contradiction {
     Log {
         /// The index it should have
         index: u64,
+    },
+
+    /// A trace is of another block
+    #[error("trace {index} is of another block")]
+    Trace {
+        /// Its place in the answer
+        index: u64,
+    },
+
+    /// The block has transactions, and no trace is of any of them
+    #[error("the block has {transactions} transactions, and no trace is of one of them")]
+    UntracedTransactions {
+        /// In the block
+        transactions: usize,
     },
 }

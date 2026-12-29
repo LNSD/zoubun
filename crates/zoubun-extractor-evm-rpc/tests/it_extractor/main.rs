@@ -12,4 +12,5 @@ mod sharing;
 mod store;
 mod tables;
 mod tls;
+mod traces;
 mod world;

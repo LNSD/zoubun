@@ -39,6 +39,7 @@ use crate::{
     records::{
         Block,
         Log,
+        Trace,
         Transaction,
         to_batch,
     },
@@ -52,6 +53,7 @@ pub struct BlockRows {
     pub header: Block,
     pub transactions: Vec<Transaction>,
     pub logs: Vec<Log>,
+    pub traces: Vec<Trace>,
 }
 
 impl BlockRows {
@@ -70,6 +72,7 @@ impl BlockRows {
             RowKind::Block => to_batch(vec![self.header.clone()]),
             RowKind::Transaction => to_batch(self.transactions.clone()),
             RowKind::Log => to_batch(self.logs.clone()),
+            RowKind::Trace => to_batch(self.traces.clone()),
         }
     }
 }
@@ -273,11 +276,171 @@ fn rows(
             });
         }
     }
+    let traces = traces(&header, &transactions);
     BlockRows {
         header,
         transactions,
         logs,
+        traces,
     }
+}
+
+/// What an entry of a call tree does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    /// With its call type
+    Call(&'static str),
+    /// With its creation method
+    Create(&'static str),
+    Suicide,
+}
+
+/// How an entry ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    Lasts,
+    /// It did not fail, and an entry above it did.
+    Undone,
+    /// It failed itself, and has a result.
+    Reverts,
+    /// It failed itself, and has none.
+    RunsOut,
+}
+
+/// A call tree: the path of each entry, what it does and how it ends.
+type Tree = &'static [(&'static [u32], Act, End)];
+
+/// One tree per transaction, in turn. How each entry ends is written out and not derived, so that it
+/// can be compared with what the extractor finds.
+const TREES: [Tree; 7] = {
+    use Act::*;
+    use End::*;
+    [
+        // A plain transfer
+        &[(&[], Call("call"), Lasts)],
+        &[
+            (&[], Call("call"), Lasts),
+            (&[0], Call("call"), Lasts),
+            (&[0, 0], Call("delegatecall"), Lasts),
+            (&[1], Call("staticcall"), Lasts),
+        ],
+        &[
+            (&[], Create("create"), Lasts),
+            (&[0], Create("create2"), Lasts),
+        ],
+        &[(&[], Create("create"), Reverts)],
+        // A call that fails between others that do not
+        &[
+            (&[], Call("call"), Lasts),
+            (&[0], Call("call"), Lasts),
+            (&[1], Call("call"), Reverts),
+            (&[1, 0], Call("call"), Undone),
+            (&[1, 0, 0], Create("create"), Undone),
+            (&[1, 1], Suicide, Undone),
+            (&[2], Call("callcode"), Lasts),
+            (&[2, 0], Call("call"), RunsOut),
+            (&[2, 1], Call("call"), Lasts),
+        ],
+        &[(&[], Call("call"), Lasts), (&[0], Suicide, Lasts)],
+        // One that fails as a whole, with a failure under it
+        &[
+            (&[], Call("call"), Reverts),
+            (&[0], Call("call"), RunsOut),
+            (&[1], Call("call"), Undone),
+        ],
+    ]
+};
+
+/// The traces of a block, and in every other one with transactions the rewards of its producers.
+fn traces(block: &Block, transactions: &[Transaction]) -> Vec<Trace> {
+    // Numbers of its own, so that the other rows are those of a chain without traces.
+    let rng = &mut ChaCha8Rng::from_seed(*block.block_hash.as_bytes());
+    let mut traces = Vec::new();
+    for (transaction, tree) in transactions.iter().zip(TREES.iter().cycle()) {
+        for (path, act, end) in *tree {
+            let children = tree.iter().filter(|(other, ..)| {
+                let parent = other.split_last().map(|(_, parent)| parent);
+                parent == Some(*path)
+            });
+            let subtraces = children.count() as u32;
+            let has_result = *act != Act::Suicide && *end != End::RunsOut;
+            let has_failed = matches!(end, End::Reverts | End::RunsOut);
+            let creates = matches!(act, Act::Create(_));
+            traces.push(Trace {
+                block_num: block.block_num,
+                block_hash: block.block_hash,
+                timestamp: block.timestamp,
+                tx_hash: Some(transaction.tx_hash),
+                tx_index: Some(transaction.tx_index),
+                trace_index: traces.len() as u32,
+                trace_address: List::new(path.to_vec()),
+                subtraces,
+                trace_type: match act {
+                    Act::Call(_) => "call",
+                    Act::Create(_) => "create",
+                    Act::Suicide => "suicide",
+                }
+                .to_owned(),
+                call_type: match act {
+                    Act::Call(call_type) => Some((*call_type).to_owned()),
+                    Act::Create(_) | Act::Suicide => None,
+                },
+                from: Some(bytes(rng)),
+                to: (!creates).then(|| bytes(rng)),
+                value: Uint256::new(U256::from_limbs(rng.random())),
+                gas: (*act != Act::Suicide).then(|| rng.random()),
+                gas_used: has_result.then(|| rng.random()),
+                input: matches!(act, Act::Call(_)).then(|| data(rng, 9)),
+                init: creates.then(|| data(rng, 9)),
+                // A create returns bytes only when it fails.
+                output: (has_result && (!creates || has_failed)).then(|| data(rng, 5)),
+                code: (creates && !has_failed).then(|| data(rng, 5)),
+                created_address: (creates && !has_failed).then(|| bytes(rng)),
+                creation_method: match act {
+                    Act::Create(method) => Some((*method).to_owned()),
+                    Act::Call(_) | Act::Suicide => None,
+                },
+                reward_type: None,
+                error: match end {
+                    End::Reverts => Some("Reverted".to_owned()),
+                    End::RunsOut => Some("Out of gas".to_owned()),
+                    End::Lasts | End::Undone => None,
+                },
+                status: *end == End::Lasts,
+            });
+        }
+    }
+    if block.block_num.get() % 2 == 1 && !transactions.is_empty() {
+        for reward_type in ["block", "uncle"] {
+            traces.push(Trace {
+                block_num: block.block_num,
+                block_hash: block.block_hash,
+                timestamp: block.timestamp,
+                tx_hash: None,
+                tx_index: None,
+                trace_index: traces.len() as u32,
+                trace_address: List::new(Vec::new()),
+                subtraces: 0,
+                trace_type: "reward".to_owned(),
+                call_type: None,
+                from: None,
+                to: Some(bytes(rng)),
+                value: Uint256::new(U256::from_limbs(rng.random())),
+                gas: None,
+                gas_used: None,
+                input: None,
+                init: None,
+                output: None,
+                code: None,
+                created_address: None,
+                creation_method: None,
+                reward_type: Some(reward_type.to_owned()),
+                error: None,
+                status: true,
+            });
+        }
+    }
+    traces
 }
 
 fn transaction(rng: &mut ChaCha8Rng, block: &Block, tx_index: u32) -> Transaction {

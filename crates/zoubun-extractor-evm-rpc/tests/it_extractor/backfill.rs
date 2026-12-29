@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use zoubun_extractor_evm_rpc::{
     BackfillError,
-    Table,
     TableError,
 };
 use zoubun_extractor_evm_rpc_testing::node::{
@@ -14,7 +13,6 @@ use zoubun_extractor_evm_rpc_testing::node::{
 use zoubun_schema::block::BlockNum;
 
 use crate::world::{
-    TABLES,
     World,
     size,
 };
@@ -50,7 +48,7 @@ async fn run_with_a_late_block_commits_the_other_range_and_the_tail_before_it() 
     //* When
     let ((), early) = tokio::join!(world.run_to_head(), async {
         tokio::time::sleep(A_WHILE).await;
-        world.read(Table::Blocks).await
+        world.read("blocks").await
     });
 
     //* Then
@@ -80,7 +78,7 @@ async fn run_with_a_fork_during_the_backfill_changes_only_the_tail() {
         tokio::time::sleep(A_WHILE).await;
         world.node.change(|chain| chain.fork(2, &[2, 2, 2]));
         tokio::time::sleep(Duration::from_secs(5)).await;
-        world.read(Table::Blocks).await
+        world.read("blocks").await
     };
 
     //* When
@@ -93,7 +91,7 @@ async fn run_with_a_fork_during_the_backfill_changes_only_the_tail() {
         "blocks 22 and 23 are taken back beside it"
     );
     world.assert_equals_chain().await;
-    let blocks = world.read(Table::Blocks).await;
+    let blocks = world.read("blocks").await;
     assert_eq!(blocks.retracted, -2, "no block of history is taken back");
 }
 
@@ -196,7 +194,7 @@ async fn run_with_history_that_does_not_lead_to_the_next_range_stops() {
     let change = async {
         // The first range is asked for again after that, and so is all from another chain.
         tokio::time::sleep(Duration::from_millis(600)).await;
-        let read = world.read(Table::Blocks).await;
+        let read = world.read("blocks").await;
         assert_eq!(
             read.position, 0,
             "nothing of the first range should be read"
@@ -213,7 +211,7 @@ async fn run_with_history_that_does_not_lead_to_the_next_range_stops() {
     //* Then
     let err = err.table_error();
     assert!(matches!(err, TableError::Seam(_)), "got {err:?}");
-    let blocks = world.read(Table::Blocks).await;
+    let blocks = world.read("blocks").await;
     assert!(
         blocks.position < 10,
         "the last commit of the range is not made"
@@ -257,7 +255,7 @@ async fn run_with_a_late_block_asks_for_those_after_it() {
     //* When
     let ((), (asked, blocks)) = tokio::join!(world.run_to_head(), async {
         tokio::time::sleep(A_WHILE).await;
-        (asked(&world), world.read(Table::Blocks).await)
+        (asked(&world), world.read("blocks").await)
     });
 
     //* Then
@@ -366,7 +364,7 @@ async fn run_with_a_stalled_store_stops_asking_and_loses_nothing() {
         tokio::time::sleep(A_WHILE).await;
         let early = highest();
         tokio::time::sleep(A_WHILE).await;
-        let seen = (early, highest(), world.read(Table::Logs).await.position);
+        let seen = (early, highest(), world.read("logs").await.position);
         world.store.stall(&[]);
         seen
     };
@@ -399,7 +397,8 @@ async fn run_with_a_start_block_at_the_final_one_has_no_history() {
 
     //* Then
     world.assert_equals_chain().await;
-    for table in TABLES {
+    for table in &world.config.tables {
+        let table = table.name.as_ref();
         let stored = world.read(table).await;
         assert_eq!(stored.head.get(), 1 + 4, "{table} has one commit per block");
     }

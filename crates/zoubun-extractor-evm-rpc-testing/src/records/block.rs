@@ -1,5 +1,6 @@
 //! A row of the `blocks` table: the header of a block.
 
+use zoubun_extractor_evm_rpc::numeric::Quantity;
 use zoubun_schema::{
     block::{
         Address,
@@ -10,8 +11,6 @@ use zoubun_schema::{
     },
     typed_arrow,
 };
-
-use crate::numeric::Quantity;
 
 /// The header of a block.
 #[derive(Debug, Clone, PartialEq, typed_arrow::Record)]

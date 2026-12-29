@@ -20,9 +20,8 @@ use zoubun_extractor_evm_rpc::{
     PrepareError,
     RunError,
     StartError,
-    Table,
+    TableConfig,
     TableError,
-    TableNames,
     rpc::{
         self,
         Client,
@@ -31,18 +30,22 @@ use zoubun_extractor_evm_rpc::{
 };
 use zoubun_extractor_evm_rpc_testing::{
     node::ScriptedNode,
+    tables,
     zset::ZSet,
 };
-use zoubun_schema::block::BlockNum;
+use zoubun_schema::{
+    block::BlockNum,
+    weighted::append_weight,
+};
 use zoubun_table_manager::{
     TableManager,
-    TableName,
     Zail,
     ZailWriter,
 };
 use zoubun_table_zail::{
     IdSource,
     Seq,
+    TableDeclaration,
     WriterSetup,
     entry::{
         FIRST,
@@ -53,8 +56,6 @@ use zoubun_table_zail::{
 };
 
 use crate::store::StallingStore;
-
-pub const TABLES: [Table; 3] = [Table::Blocks, Table::Transactions, Table::Logs];
 
 /// Long enough for every retry and many polls. The clock of the tests is paused, so it costs nothing.
 const PATIENCE: Duration = Duration::from_secs(600);
@@ -160,7 +161,6 @@ impl World {
     pub fn new(transactions: &[usize]) -> Self {
         let node = ScriptedNode::new(1, 7);
         node.change(|chain| transactions.iter().for_each(|count| chain.mine(*count)));
-        let name = |name: &str| name.parse::<TableName>().expect("the name should be valid");
         Self {
             node,
             config: Config {
@@ -177,11 +177,7 @@ impl World {
                 ring_length: 16.try_into().expect("16 slots should do"),
                 poll_interval: Duration::from_secs(1),
                 max_restart_delay: Duration::from_secs(8),
-                names: TableNames {
-                    blocks: name("blocks"),
-                    transactions: name("transactions"),
-                    logs: name("logs"),
-                },
+                tables: tables::defaults(),
             },
             options: rpc::Options::default(),
             store: Arc::default(),
@@ -213,19 +209,26 @@ impl World {
     }
 
     /// Runs a new extractor until every table has read up to `position`, and then drops it.
-    pub async fn run_to(&self, positions: [u64; 3]) {
+    pub async fn run_to(&self, positions: impl Into<Vec<u64>>) {
         self.run_through_to(self.node.clone(), positions).await;
     }
 
     /// As [`run_to`](Self::run_to), with another way to the node.
-    pub async fn run_through_to(&self, transport: impl Transport + 'static, positions: [u64; 3]) {
+    pub async fn run_through_to(
+        &self,
+        transport: impl Transport + 'static,
+        positions: impl Into<Vec<u64>>,
+    ) {
+        let positions = positions.into();
+        let tables = &self.config.tables;
+        assert_eq!(positions.len(), tables.len(), "each table should have one");
         let arrived = async {
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 let mut arrived = true;
-                for (table, position) in TABLES.into_iter().zip(positions) {
+                for (table, position) in tables.iter().zip(&positions) {
                     let at = self.position(table).await;
-                    arrived &= at == Some(position);
+                    arrived &= at == Some(*position);
                 }
                 if arrived {
                     break;
@@ -237,9 +240,7 @@ impl World {
             () = arrived => {}
             () = tokio::time::sleep(PATIENCE) => panic!(
                 "the tables should arrive at {positions:?}, not {:?}",
-                [self.read(Table::Blocks).await.position,
-                 self.read(Table::Transactions).await.position,
-                 self.read(Table::Logs).await.position],
+                self.read_every().await.iter().map(|stored| stored.position).collect::<Vec<_>>(),
             ),
         }
     }
@@ -247,12 +248,13 @@ impl World {
     /// As [`run_to`](Self::run_to), up to the head of the chain.
     pub async fn run_to_head(&self) {
         let next = self.node.chain(|chain| chain.now().head()) + 1;
-        self.run_to([next; 3]).await;
+        self.run_to(vec![next; self.config.tables.len()]).await;
     }
 
     /// As [`run_to_head`](Self::run_to_head), for a chain whose head will be `number`.
     pub async fn run_to_head_of(&self, number: u64) {
-        self.run_to([number + 1; 3]).await;
+        self.run_to(vec![number + 1; self.config.tables.len()])
+            .await;
     }
 
     /// Lets a new extractor run for some time, without a goal.
@@ -263,35 +265,37 @@ impl World {
         }
     }
 
-    fn name(&self, table: Table) -> &TableName {
-        let names = &self.config.names;
-        match table {
-            Table::Blocks => &names.blocks,
-            Table::Transactions => &names.transactions,
-            Table::Logs => &names.logs,
-        }
-    }
-
-    async fn position(&self, table: Table) -> Option<u64> {
-        let name = self.name(table);
+    async fn position(&self, table: &TableConfig) -> Option<u64> {
         let writer = ZailWriter {
             setup: new_writer(),
-            table: table.declaration(name),
+            table: declaration(table),
             source: Source {
                 name: "evm-rpc".to_owned(),
                 fingerprint: format!("eip155:{}", self.config.chain_id),
             },
         };
         // Until the extractor has created it, there is no table to open.
-        let opened = self.tables().writer::<Zail>(name, writer).await.ok()?;
+        let opened = self
+            .tables()
+            .writer::<Zail>(&table.name, writer)
+            .await
+            .ok()?;
         let (_, end, _) = opened.candidates().last()?;
         Some(end.position)
     }
 
+    /// Whether the store has any table.
+    pub async fn has_tables(&self) -> bool {
+        let listed = self.tables().list().await;
+        !listed.expect("the names should be read").is_empty()
+    }
+
     /// Finds the table by its name alone, and reads all of it.
-    pub async fn read(&self, table: Table) -> Stored {
-        let name = self.name(table);
-        let opened = self.tables().open::<Zail>(name).await;
+    pub async fn read(&self, name: &str) -> Stored {
+        let mut tables = self.config.tables.iter();
+        let table = tables.find(|table| table.name.as_ref() == name);
+        let table = table.expect("the table should be configured");
+        let opened = self.tables().open::<Zail>(&table.name).await;
         let opened = opened.expect("the table should be found by its name");
         let mut stored = Stored {
             content: ZSet::default(),
@@ -321,23 +325,45 @@ impl World {
         stored
     }
 
+    /// The three default tables.
     pub async fn read_all(&self) -> [Stored; 3] {
-        [
-            self.read(Table::Blocks).await,
-            self.read(Table::Transactions).await,
-            self.read(Table::Logs).await,
-        ]
+        let stored = self.read_every().await;
+        stored.try_into().expect("there should be three tables")
+    }
+
+    /// As [`read_all`](Self::read_all), for any number of tables.
+    pub async fn read_every(&self) -> Vec<Stored> {
+        let mut stored = Vec::new();
+        for table in &self.config.tables {
+            stored.push(self.read(table.name.as_ref()).await);
+        }
+        stored
     }
 
     /// Every table sums to what a batch over the chain gives, from the start block on.
     pub async fn assert_equals_chain(&self) {
         let start = self.config.start_block.get();
-        for table in TABLES {
-            let stored = self.read(table).await.content;
+        for table in &self.config.tables {
+            let stored = self.read(table.name.as_ref()).await.content;
             let expected = self.node.chain(|chain| chain.content(table, start));
-            assert!(!expected.is_empty(), "{table} should have rows to compare");
-            assert_eq!(stored, expected, "{table} should equal the chain");
+            assert!(
+                !expected.is_empty(),
+                "{} should have rows to compare",
+                table.name
+            );
+            assert_eq!(stored, expected, "{} should equal the chain", table.name);
         }
+    }
+}
+
+/// What a table should be created with.
+fn declaration(table: &TableConfig) -> TableDeclaration {
+    let empty = arrow_array::RecordBatch::new_empty(Arc::clone(&table.schema));
+    let weighted = append_weight(&empty).expect("the schema should have no weight");
+    TableDeclaration {
+        name: table.name.to_string(),
+        schema: weighted.schema(),
+        stats_columns: vec!["block_num".to_owned(), "timestamp".to_owned()],
     }
 }
 

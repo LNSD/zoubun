@@ -32,13 +32,13 @@ use zoubun_extractor_evm_rpc::{
     ResumePointError,
     RunError,
     StartError,
-    Table,
+    TableConfig,
     TableError,
-    TableNames,
 };
 use zoubun_extractor_evm_rpc_testing::{
     chain::Chain,
     node::ScriptedNode,
+    tables,
     zset::ZSet,
 };
 use zoubun_file_store::{
@@ -64,7 +64,6 @@ use zoubun_schema::block::{
 };
 use zoubun_table_manager::{
     REGISTRY,
-    TableName,
     Zail,
 };
 use zoubun_table_zail::entry::{
@@ -80,8 +79,6 @@ use super::process::{
 };
 
 const EXTRACTORS: usize = 2;
-
-const TABLES: [Table; 3] = [Table::Blocks, Table::Transactions, Table::Logs];
 
 const FORK: &str = "a running extractor takes back a replaced block";
 const FORK_WHILE_STOPPED: &str = "a restart takes back a replaced block";
@@ -121,7 +118,7 @@ struct Extractor {
 
 /// What is stored of one table.
 struct Stored {
-    table: Table,
+    table: TableConfig,
     /// The commits, from entry 2 on.
     commits: Vec<Commit>,
     /// Who made them.
@@ -183,10 +180,6 @@ impl World {
             .enable_time()
             .start_paused(true)
             .build();
-        let name = |table: Table| {
-            let name = table.to_string().parse::<TableName>();
-            name.expect("a table should have a valid name")
-        };
         Self {
             config: Config {
                 chain_id: 1,
@@ -199,11 +192,7 @@ impl World {
                     .expect("4 slots should do"),
                 poll_interval: Duration::from_secs(1),
                 max_restart_delay: Duration::from_secs(4),
-                names: TableNames {
-                    blocks: name(Table::Blocks),
-                    transactions: name(Table::Transactions),
-                    logs: name(Table::Logs),
-                },
+                tables: tables::defaults(),
             },
             node,
             // A store that fails ends most runs early. With one that does not, they live long enough
@@ -262,7 +251,7 @@ impl World {
             }
             let mut reads = self.tables.values().map(Stored::read);
             let is_done = |read: Read| read.unfinished.is_empty() && read.tail == head;
-            if self.tables.len() == TABLES.len() && reads.all(is_done) {
+            if self.tables.len() == self.config.tables.len() && reads.all(is_done) {
                 break;
             }
             self.advance_the_clock(Duration::from_millis(10));
@@ -270,9 +259,9 @@ impl World {
         self.crash(0);
         let start = self.config.start_block.get();
         let found = process::tables(self.backend.without_faults(), &mut self.rng);
-        for table in TABLES {
+        for table in &self.config.tables {
             let expected = self.node.chain(|chain| chain.content(table, start));
-            let opened = block_on(found.open::<Zail>(name_of(&self.config, table)));
+            let opened = block_on(found.open::<Zail>(&table.name));
             let opened = opened.expect("the table should be found by its name");
             let mut content = ZSet::default();
             let files = opened.files(FIRST, opened.head());
@@ -280,7 +269,8 @@ impl World {
                 let batches = block_on(opened.read(&file)).expect("a file should be read");
                 batches.iter().for_each(|batch| content.add(batch));
             }
-            assert_eq!(content, expected, "{table} should equal the chain");
+            let name = &table.name;
+            assert_eq!(content, expected, "{name} should equal the chain");
         }
     }
 
@@ -417,10 +407,12 @@ impl World {
             }
             match (effect, self.entry(group, seq)) {
                 (Effect::Stored, Entry::Create(creation)) => {
-                    let mut tables = TABLES.into_iter();
-                    let table = tables.find(|table| table.to_string() == creation.table.name);
+                    let mut tables = self.config.tables.iter();
+                    let table = tables.find(|table| table.name.as_ref() == creation.table.name);
                     let stored = Stored {
-                        table: table.expect("only the three tables should be created"),
+                        table: table
+                            .expect("only the three tables should be created")
+                            .clone(),
                         commits: Vec::new(),
                         writers: Vec::new(),
                         content: ZSet::default(),
@@ -449,9 +441,9 @@ impl World {
     }
 
     fn judge_commit(&mut self, group: GroupId, seq: Seq, commit: Commit, writer: usize) {
-        let table = self.tables[&group].table;
+        let table = self.tables[&group].table.clone();
         let found = process::tables(self.backend.without_faults(), &mut self.rng);
-        let opened = block_on(found.open::<Zail>(name_of(&self.config, table)));
+        let opened = block_on(found.open::<Zail>(&table.name));
         let opened = opened.expect("the table should be found by its name");
         let files = opened
             .files(Seq::new(seq.get() - 1), seq)
@@ -490,7 +482,7 @@ impl World {
             let below = after.first_of_tail.and_then(|first| first.checked_sub(1));
             let below = below.and_then(|below| chain.now().block(below));
             let last = after.tail.or(below.map(|block| block.link()));
-            let expected = last.map(|last| chain.content_up_to(table, is_read, &last));
+            let expected = last.map(|last| chain.content_up_to(&table, is_read, &last));
             let expected = expected.unwrap_or_default();
             let is_final = end_of(commit.settled).is_none_or(|settled| {
                 let now = chain.now();
@@ -500,11 +492,13 @@ impl World {
         });
         assert_eq!(
             stored.content, expected,
-            "{table} should hold the blocks up to its end at commit {seq}"
+            "{} should hold the blocks up to its end at commit {seq}",
+            table.name
         );
         assert!(
             settled_is_final,
-            "commit {seq} of {table} settles what is not final"
+            "commit {seq} of {} settles what is not final",
+            table.name
         );
 
         let kept_unsettled = commit
@@ -609,7 +603,7 @@ impl World {
 fn why_not_started(err: &StartError) -> Option<&'static str> {
     match err {
         StartError::ReadChain(_) | StartError::Head(_) => Some(NODE_FAILED),
-        StartError::OtherChain { .. } => None,
+        StartError::Plan(_) | StartError::OtherChain { .. } => None,
         StartError::Table { source, .. } => match &**source {
             PrepareError::Create(_) => Some(STORE_FAILED),
             PrepareError::ResumePoint(ResumePointError::Block(_)) => Some(NODE_FAILED),
@@ -658,14 +652,6 @@ fn change(chain: &mut Chain, choice: u32, depth: usize, counts: &[usize]) -> Str
             chain.finalize(up_to);
             format!("block {up_to} is final")
         }
-    }
-}
-
-fn name_of(config: &Config, table: Table) -> &TableName {
-    match table {
-        Table::Blocks => &config.names.blocks,
-        Table::Transactions => &config.names.transactions,
-        Table::Logs => &config.names.logs,
     }
 }
 

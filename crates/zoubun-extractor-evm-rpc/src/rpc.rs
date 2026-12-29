@@ -8,11 +8,13 @@
 //! | For | Sent as one batch |
 //! |---|---|
 //! | The head and what is final | `eth_getBlockByNumber` of `latest`, and of `finalized` unless a depth is configured |
-//! | The rows of a block, for all tables | `eth_getBlockByNumber` with whole transactions, and `eth_getBlockReceipts` |
+//! | The rows of a block, for all tables | `eth_getBlockByNumber`, and `eth_getBlockReceipts` if a table needs it |
 //! | The chain | `eth_chainId` |
 //!
-//! Blocks are asked for by number and never by hash. A node that lacks `eth_getBlockReceipts` cannot
-//! be used.
+//! Blocks are asked for by number and never by hash. A table of transactions needs the block with whole
+//! transactions. Without one, only their hashes are asked for. Receipts are needed by a table of logs
+//! and by some [fields](crate#the-fields) of a transaction, and a node that lacks
+//! `eth_getBlockReceipts` can serve only the other tables.
 //!
 //! # Decoding
 //!
@@ -29,14 +31,12 @@
 //! when it was busy, and when its answers [contradict](Contradiction) each other. Each is about one
 //! moment. [`Options::retries`] bounds that. A failure of the node that lasts longer is an
 //! [outage](RpcError::is_outage), which the extractor waits out. Whatever would fail the same way again is returned at once: a refused method, a reply that
-//! is not what the method returns, a [value](ContentError) that no row can hold. All requests are
+//! is not what the method returns, a [value](ContentError) that no column can hold. All requests are
 //! reads, and a block leaves only when it is complete, so a repetition can neither deliver a row
 //! twice nor skip one.
 
-pub(crate) mod decode;
 mod pool;
 mod transport;
-pub(crate) mod wire;
 
 use std::{
     num::NonZeroUsize,
@@ -68,13 +68,12 @@ use tokio::sync::{
     Semaphore,
     oneshot,
 };
-use zoubun_schema::block::BlockNum;
+use zoubun_schema::block::{
+    BlockNum,
+    TxHash,
+};
 
 pub use self::{
-    decode::{
-        ContentError,
-        Contradiction,
-    },
     pool::{
         BlockingPool,
         Decode,
@@ -88,22 +87,24 @@ pub use self::{
         TransportError,
     },
 };
-use self::{
-    decode::{
-        UnusableBlock,
-        block_rows,
-    },
+pub use crate::{
+    catalog::ContentError,
+    decode::Contradiction,
+};
+use crate::{
+    decode::Extracted,
+    link::Link,
+    logging,
+    plan::Plan,
+    table::BlockRows,
     wire::{
         Hex,
         RawBlock,
         RawLink,
         RawReceipt,
+        RawTransaction,
+        RawTransactions,
     },
-};
-use crate::{
-    link::Link,
-    logging,
-    table::BlockRows,
 };
 
 const GET_BLOCK: &str = "eth_getBlockByNumber";
@@ -218,13 +219,21 @@ impl<T: Transport> Client<T> {
     }
 
     /// The block at `at` with its rows, or `None` if the node has none there.
-    pub(crate) async fn block(&self, at: BlockNum) -> Result<Option<BlockRows>, RpcError> {
-        self.retry(|| self.try_block(at)).await
+    pub(crate) async fn block(
+        &self,
+        plan: &Arc<Plan>,
+        at: BlockNum,
+    ) -> Result<Option<BlockRows>, RpcError> {
+        self.retry(|| self.try_block(plan, at)).await
     }
 
     /// As [`block`](Self::block), where the chain is known to have one.
-    pub(crate) async fn existing_block(&self, at: BlockNum) -> Result<BlockRows, RpcError> {
-        self.retry(|| async move { exists(at, self.try_block(at).await?) })
+    pub(crate) async fn existing_block(
+        &self,
+        plan: &Arc<Plan>,
+        at: BlockNum,
+    ) -> Result<BlockRows, RpcError> {
+        self.retry(|| async move { exists(at, self.try_block(plan, at).await?) })
             .await
     }
 
@@ -247,16 +256,17 @@ impl<T: Transport> Client<T> {
     /// Fails if there was no reply for them, or none that can be split into its answers.
     pub(crate) async fn existing_blocks(
         &self,
+        plan: &Arc<Plan>,
         numbers: &[BlockNum],
     ) -> Result<ReadBlocks, RpcError> {
-        let decoded = self.retry(|| self.try_blocks(numbers)).await?;
+        let decoded = self.retry(|| self.try_blocks(plan, numbers)).await?;
         let mut read = ReadBlocks {
             blocks: Vec::with_capacity(numbers.len()),
             failed: None,
         };
         for (at, block) in numbers.iter().zip(decoded) {
             let block = match block.and_then(|block| exists(*at, block)) {
-                Err(err) if err.is_transient() => self.existing_block(*at).await,
+                Err(err) if err.is_transient() => self.existing_block(plan, *at).await,
                 block => block,
             };
             match block {
@@ -270,23 +280,31 @@ impl<T: Transport> Client<T> {
         Ok(read)
     }
 
-    async fn try_block(&self, at: BlockNum) -> Result<Option<BlockRows>, RpcError> {
-        let mut blocks = self.try_blocks(&[at]).await?;
+    async fn try_block(
+        &self,
+        plan: &Arc<Plan>,
+        at: BlockNum,
+    ) -> Result<Option<BlockRows>, RpcError> {
+        let mut blocks = self.try_blocks(plan, &[at]).await?;
         // One number was asked for, so there is one block.
         blocks.pop().unwrap_or(Ok(None))
     }
 
     /// Asks for the blocks at `numbers` in one request, once, and decodes the reply.
-    async fn try_blocks(&self, numbers: &[BlockNum]) -> Result<Vec<DecodedBlock>, RpcError> {
+    async fn try_blocks(
+        &self,
+        plan: &Arc<Plan>,
+        numbers: &[BlockNum],
+    ) -> Result<Vec<DecodedBlock>, RpcError> {
         let calls = numbers.iter().flat_map(|at| {
-            [
-                Call::new(GET_BLOCK, json!([hex(*at), true])),
-                Call::new(GET_RECEIPTS, json!([hex(*at)])),
-            ]
+            let whole = plan.calls.whole_transactions;
+            let block = Call::new(GET_BLOCK, json!([hex(*at), whole]));
+            let receipts = || Call::new(GET_RECEIPTS, json!([hex(*at)]));
+            [Some(block), plan.calls.receipts.then(receipts)]
         });
-        let reply = self.send(calls.collect()).await?;
-        let numbers = numbers.to_vec();
-        self.run_on_pool(move || decode_blocks(&reply, &numbers))
+        let reply = self.send(calls.flatten().collect()).await?;
+        let (plan, numbers) = (Arc::clone(plan), numbers.to_vec());
+        self.run_on_pool(move || decode_blocks(&plan, &reply, &numbers))
             .await?
     }
 
@@ -388,29 +406,51 @@ type DecodedBlock = Result<Option<BlockRows>, RpcError>;
 ///
 /// Fails if the reply does not have an answer to each call. What is wrong with one block is in its
 /// place, and says nothing about the others.
-fn decode_blocks(reply: &[u8], numbers: &[BlockNum]) -> Result<Vec<DecodedBlock>, RpcError> {
-    let methods = numbers.iter().flat_map(|_| [GET_BLOCK, GET_RECEIPTS]);
-    let results = results(reply, &methods.collect::<Vec<_>>())?;
-    // One result came for each call, so none is left over.
-    let (answers, _) = results.as_chunks();
-    let blocks = numbers.iter().zip(answers);
+fn decode_blocks(
+    plan: &Plan,
+    reply: &[u8],
+    numbers: &[BlockNum],
+) -> Result<Vec<DecodedBlock>, RpcError> {
+    let methods: &[_] = if plan.calls.receipts {
+        &[GET_BLOCK, GET_RECEIPTS]
+    } else {
+        &[GET_BLOCK]
+    };
+    // One result came for each call, so each block has as many as there are methods.
+    let results = results(reply, &methods.repeat(numbers.len()))?;
+    let blocks = numbers.iter().zip(results.chunks(methods.len()));
     Ok(blocks
-        .map(|(at, [block, receipts])| decode_block(*at, block, receipts))
+        .map(|(at, answers)| {
+            decode_block(plan, *at, &answers[0], answers.get(1).map(AsRef::as_ref))
+        })
         .collect())
 }
 
-fn decode_block(at: BlockNum, block: &RawValue, receipts: &RawValue) -> DecodedBlock {
-    let Some(block) = decode::<Option<RawBlock>>(GET_BLOCK, block)? else {
+/// The rows of the block at `at`. `receipts` is `None` if they were not asked for.
+fn decode_block(
+    plan: &Plan,
+    at: BlockNum,
+    block: &RawValue,
+    receipts: Option<&RawValue>,
+) -> DecodedBlock {
+    let block = if plan.calls.whole_transactions {
+        let block = decode::<Option<RawBlock<RawTransaction>>>(GET_BLOCK, block)?;
+        block.map(|block| (block.header, RawTransactions::Whole(block.transactions)))
+    } else {
+        let block = decode::<Option<RawBlock<Hex<TxHash>>>>(GET_BLOCK, block)?;
+        block.map(|block| (block.header, RawTransactions::Hashes(block.transactions)))
+    };
+    let Some((header, transactions)) = block else {
         return Ok(None);
     };
-    is_at(at, block.link()).map_err(RpcError::Contradiction)?;
-    let receipts = decode::<Option<Vec<RawReceipt>>>(GET_RECEIPTS, receipts)?;
-    let receipts = receipts.ok_or(RpcError::Contradiction(Contradiction::NoReceipts(at)))?;
-    let rows = block_rows(block, receipts).map_err(|err| match err {
-        UnusableBlock::Contradiction(err) => RpcError::Contradiction(err),
-        UnusableBlock::Content(err) => RpcError::Content(err),
-    })?;
-    Ok(Some(rows))
+    is_at(at, header.link()).map_err(RpcError::Contradiction)?;
+    let receipts = receipts.map(|receipts| {
+        let receipts = decode::<Option<Vec<RawReceipt>>>(GET_RECEIPTS, receipts)?;
+        receipts.ok_or(RpcError::Contradiction(Contradiction::NoReceipts(at)))
+    });
+    let block = Extracted::new(header, transactions, receipts.transpose()?)
+        .map_err(RpcError::Contradiction)?;
+    plan.rows(&block).map(Some).map_err(RpcError::Content)
 }
 
 /// Splits the reply to a batch into the results of its calls, in the order of `methods`.
@@ -488,7 +528,7 @@ pub enum RpcError {
         source: serde_json::Error,
     },
 
-    /// A block holds a value that no row can hold
+    /// A block holds a value that no column can hold
     #[error("the block cannot be stored")]
     Content(#[source] ContentError),
 

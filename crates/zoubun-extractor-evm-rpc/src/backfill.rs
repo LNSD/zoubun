@@ -60,6 +60,7 @@ use crate::{
         meet,
     },
     link::Link,
+    plan::Plan,
     restarts::Restarts,
     rpc::{
         Client,
@@ -67,10 +68,7 @@ use crate::{
         RpcError,
         Transport,
     },
-    table::{
-        BlockRows,
-        Table,
-    },
+    table::BlockRows,
 };
 
 /// How many decoded replies wait between the two stages.
@@ -91,7 +89,7 @@ pub struct Backfill {
     pub requests: NonZeroUsize,
     /// How many blocks one request asks for. More of them save round trips and compress better, and
     /// a slow block delays those in its request. Nodes limit how many calls a batch may have, and
-    /// each block is two.
+    /// each block is one, or two if a table needs receipts.
     pub request_blocks: NonZeroUsize,
     /// How many blocks of one partition may be ready and wait for a lower one that is late. A place
     /// is kept for each block that is asked for, so with fewer than `requests` times
@@ -121,23 +119,25 @@ pub struct Pipelines(JoinSet<Result<(), BackfillError>>);
 
 impl Pipelines {
     /// Starts one for each of `stretches`. What they read for a table comes out of its receiver, in
-    /// the order of [`Table::ALL`], whichever pipeline is first. It ends when all of them have.
+    /// the order of the plan, whichever pipeline is first. It ends when all of them have.
     ///
     /// `max_delay` is the longest that one waits before it begins again.
     pub fn start<T: Transport + 'static>(
         client: &Arc<Client<T>>,
+        plan: &Arc<Plan>,
         options: &Backfill,
         max_delay: Duration,
         stretches: Vec<Stretch>,
-    ) -> (Self, [Receiver<Chunk>; 3]) {
-        let [blocks, transactions, logs] = Table::ALL.map(|_| mpsc::channel(1));
-        let tables = [blocks.0, transactions.0, logs.0];
+    ) -> (Self, Vec<Receiver<Chunk>>) {
+        let channels = plan.tables.iter().map(|_| mpsc::channel(1));
+        let (tables, chunks): (Vec<_>, Vec<_>) = channels.unzip();
         // Spawned by tokio itself, because this crate does without DataFusion on purpose. The simulation
         // varies the order by the turns that its node gives up instead.
         let mut running = JoinSet::new();
         for stretch in stretches {
             let pipeline = Pipeline {
                 client: Arc::clone(client),
+                plan: Arc::clone(plan),
                 options: *options,
                 next: stretch.next(),
                 stretch,
@@ -147,7 +147,7 @@ impl Pipelines {
             };
             running.spawn(pipeline.run());
         }
-        (Self(running), [blocks.1, transactions.1, logs.1])
+        (Self(running), chunks)
     }
 
     /// Waits until all of them have read everything, or one has failed for good.
@@ -203,14 +203,15 @@ impl BackfillError {
 #[derive(Debug)]
 struct Pipeline<T> {
     client: Arc<Client<T>>,
+    plan: Arc<Plan>,
     options: Backfill,
     stretch: Stretch,
     /// The first block that was not handed on.
     next: BlockNum,
     /// The last one that was.
     below: Option<Link>,
-    /// In the order of [`Table::ALL`].
-    tables: [Sender<Chunk>; 3],
+    /// In the order of the plan.
+    tables: Vec<Sender<Chunk>>,
     restarts: Restarts,
 }
 
@@ -229,7 +230,12 @@ impl<T: Transport + 'static> Pipeline<T> {
                     reorder_blocks: self.options.reorder_blocks as u64,
                 },
             );
-            stages.spawn(fetch(Arc::clone(&self.client), window, blocks));
+            stages.spawn(fetch(
+                Arc::clone(&self.client),
+                Arc::clone(&self.plan),
+                window,
+                blocks,
+            ));
             self.group(grouping).await?;
             if self.next >= self.stretch.end {
                 break;
@@ -286,10 +292,14 @@ impl<T: Transport + 'static> Pipeline<T> {
         let Some(last) = blocks.last().map(|block| block.link) else {
             return;
         };
-        let sent = Table::ALL.into_iter().filter_map(|table| {
-            let chunk = self.chunk(table, &blocks)?;
-            Some(self.tables[table.index()].send(chunk))
-        });
+        let sent = self
+            .tables
+            .iter()
+            .enumerate()
+            .filter_map(|(table, chunks)| {
+                let chunk = self.chunk(table, &blocks)?;
+                Some(chunks.send(chunk))
+            });
         if try_join_all(sent).await.is_err() {
             // The table has stopped. Its error ends this too, and nothing more can be handed on.
             pending::<()>().await;
@@ -299,16 +309,16 @@ impl<T: Transport + 'static> Pipeline<T> {
         self.restarts.reset();
     }
 
-    /// The part of `blocks` that `table` does not have yet.
-    fn chunk(&self, table: Table, blocks: &[BlockRows]) -> Option<Chunk> {
-        let from = self.stretch.tables[table.index()]?;
+    /// The part of `blocks` that the table at `table` does not have yet.
+    fn chunk(&self, table: usize, blocks: &[BlockRows]) -> Option<Chunk> {
+        let from = self.stretch.tables[table]?;
         let missing = blocks.iter().filter(|block| block.link.number >= from);
         let missing: Vec<_> = missing.map(|block| block.of(table)).collect();
         let (first, last) = (missing.first()?.link, missing.last()?.link);
         let rows = missing.into_iter().filter_map(|block| block.rows);
         let rows = rows.map(|rows| {
-            // SAFETY: none of the three records has a field of that name.
-            append_weight(&rows).expect("a record should have no weight")
+            // SAFETY: no field of the catalog has that name.
+            append_weight(&rows).expect("a planned table should have no weight")
         });
         Some(Chunk {
             end: self.stretch.end,
@@ -324,6 +334,7 @@ impl<T: Transport + 'static> Pipeline<T> {
 /// It ends without an error when the next stage is gone, which knows the reason.
 async fn fetch<T: Transport>(
     client: Arc<Client<T>>,
+    plan: Arc<Plan>,
     mut window: Window,
     blocks: Sender<Vec<BlockRows>>,
 ) -> Result<(), BackfillError> {
@@ -335,11 +346,11 @@ async fn fetch<T: Transport>(
         for action in window.step(event) {
             match action {
                 Action::Ask(numbers) => {
-                    let client = &client;
+                    let (client, plan) = (&client, &plan);
                     asked.push(async move {
                         let first = numbers.start;
                         let numbers: Vec<_> = numbers.map(BlockNum::new).collect();
-                        (first, client.existing_blocks(&numbers).await)
+                        (first, client.existing_blocks(plan, &numbers).await)
                     });
                 }
                 Action::Pass(first) => {

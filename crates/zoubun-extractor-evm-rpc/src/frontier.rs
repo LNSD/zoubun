@@ -53,13 +53,13 @@ pub enum Position {
 }
 
 /// Blocks of the history that one pipeline reads, for every table that lacks some of them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stretch {
     /// The block after the last one.
     pub end: BlockNum,
-    /// The first block that each table lacks, in the order of [`Table::ALL`](crate::Table), or `None`
-    /// if it has all.
-    pub tables: [Option<BlockNum>; 3],
+    /// The first block that each table lacks, in the order of the [plan](crate::plan::Plan), or
+    /// `None` if it has all.
+    pub tables: Vec<Option<BlockNum>>,
 }
 
 impl Stretch {
@@ -75,18 +75,21 @@ impl Stretch {
 /// The tables may have stopped at different blocks, and may have been cut at different ones. Each
 /// range is cut further where one of another table ends. So every range belongs to one stretch, and
 /// each table gets its blocks in their order.
-pub fn stretches(mut frontiers: [&mut Frontier; 3]) -> Vec<Stretch> {
+pub fn stretches(mut frontiers: Vec<&mut Frontier>) -> Vec<Stretch> {
     let ranges = frontiers.iter().flat_map(|frontier| &frontier.ranges);
     let ends: BTreeSet<_> = ranges.map(|range| range.end).collect();
     for frontier in &mut frontiers {
         ends.iter().for_each(|end| frontier.cut(*end));
     }
-    let stretch = |end| Stretch {
-        end,
-        tables: frontiers.each_ref().map(|frontier| {
+    let stretch = |end| {
+        let tables = frontiers.iter().map(|frontier| {
             let range = frontier.ranges.iter().find(|range| range.end == end);
             range.map(|range| range.next)
-        }),
+        });
+        Stretch {
+            end,
+            tables: tables.collect(),
+        }
     };
     ends.into_iter().map(stretch).collect()
 }

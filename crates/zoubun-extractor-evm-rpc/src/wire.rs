@@ -107,10 +107,25 @@ impl From<RawLink> for Link {
     }
 }
 
-/// A block with its header and whole transactions.
+/// A block with `T` for each transaction: a whole [`RawTransaction`], or only the hash.
+#[derive(Debug, serde::Deserialize)]
+pub struct RawBlock<T> {
+    #[serde(flatten)]
+    pub header: RawHeader,
+    pub transactions: Vec<T>,
+}
+
+/// The transactions of a block, as they were asked for.
+#[derive(Debug)]
+pub enum RawTransactions {
+    Whole(Vec<RawTransaction>),
+    Hashes(Vec<Hex<TxHash>>),
+}
+
+/// The header of a block.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RawBlock {
+pub struct RawHeader {
     number: Hex<u64>,
     hash: Hex<BlockHash>,
     parent_hash: Hex<BlockHash>,
@@ -134,10 +149,9 @@ pub struct RawBlock {
     pub excess_blob_gas: Option<Hex<u64>>,
     pub parent_beacon_block_root: Option<Hex<Digest>>,
     pub requests_hash: Option<Hex<Digest>>,
-    pub transactions: Vec<RawTransaction>,
 }
 
-impl RawBlock {
+impl RawHeader {
     /// What places the block on the chain.
     pub fn link(&self) -> Link {
         Link {

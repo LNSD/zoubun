@@ -9,5 +9,6 @@ mod resilience;
 mod restarts;
 mod sharing;
 mod store;
+mod tables;
 mod tls;
 mod world;

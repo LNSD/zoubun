@@ -1,5 +1,15 @@
 //! A row of the `transactions` table: a transaction and the outcome in its receipt.
 
+use zoubun_extractor_evm_rpc::{
+    nested::{
+        AccessListItem,
+        Authorization,
+    },
+    numeric::{
+        Quantity,
+        Uint256,
+    },
+};
 use zoubun_schema::{
     block::{
         Address,
@@ -14,11 +24,6 @@ use zoubun_schema::{
         self,
         List,
     },
-};
-
-use crate::numeric::{
-    Quantity,
-    Uint256,
 };
 
 /// A transaction in a block, with the outcome from its receipt.
@@ -78,33 +83,4 @@ pub struct Transaction {
     pub blob_versioned_hashes: Option<List<Digest>>,
     /// The delegations of EIP-7702. Null if the type has no such list.
     pub authorization_list: Option<List<Authorization>>,
-}
-
-/// An account of an access list, and the storage of it that the transaction declares.
-#[derive(Debug, Clone, PartialEq, typed_arrow::Record)]
-pub struct AccessListItem {
-    /// The account.
-    pub address: Address,
-    /// The keys of its storage slots.
-    pub storage_keys: List<Word>,
-}
-
-/// A signed EIP-7702 delegation, exactly as the transaction carries it.
-///
-/// The chain skips an invalid delegation and still includes the transaction. So any number that
-/// the encoding allows can be here, not only those that a valid delegation has.
-#[derive(Debug, Clone, PartialEq, typed_arrow::Record)]
-pub struct Authorization {
-    /// The chain the delegation is for. 0 for any chain.
-    pub chain_id: Uint256,
-    /// The contract whose code the signer takes on.
-    pub address: Address,
-    /// The nonce the signer must have.
-    pub nonce: u64,
-    /// The parity of the signature. A valid one is 0 or 1.
-    pub y_parity: u8,
-    /// The `r` of the signature, as a big-endian number.
-    pub r: Word,
-    /// The `s` of the signature, as a big-endian number.
-    pub s: Word,
 }

@@ -1,13 +1,11 @@
-//! Tests of the tables as other crates see them: Arrow schemas, batches and signed batches. And of
-//! what is refused on the way there: the JSON of a node, and the token of a boundary. And of
-//! the order in which history is read.
+//! Tests of the default schemas, of the plan that is made of a configuration, and of what is refused on
+//! the way to a table: the JSON of a node, and the token of a boundary. And of the order in which
+//! history is read.
 
 mod check_window;
 mod decode;
-mod fixtures;
 mod frontier;
 mod numeric;
-mod records;
+mod plan;
 mod restarts;
 mod schemas;
-mod weights;

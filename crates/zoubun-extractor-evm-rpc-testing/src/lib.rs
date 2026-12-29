@@ -10,4 +10,6 @@
 pub mod chain;
 mod json;
 pub mod node;
+pub mod records;
+pub mod tables;
 pub mod zset;

@@ -1,7 +1,8 @@
-//! Keeps the three tables of a chain. They share what is read, and each has a tail, a ring and a
+//! Keeps the tables of a chain. They share what is read, and each has a tail, a ring and a
 //! writer of its own.
 
 use std::{
+    collections::BTreeMap,
     convert::Infallible,
     num::NonZeroUsize,
     sync::{
@@ -14,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use arrow_schema::SchemaRef;
 use futures::future::try_join_all;
 use tokio::sync::mpsc::Receiver;
 use zoubun_diff::{
@@ -75,6 +77,11 @@ use crate::{
         TableNode,
         is_outage,
     },
+    plan::{
+        Plan,
+        PlanError,
+        TablePlan,
+    },
     restarts::Restarts,
     resume::{
         Check,
@@ -91,7 +98,7 @@ use crate::{
         RpcError,
         Transport,
     },
-    table::Table,
+    table::TableConfig,
     writer::{
         TableWriter,
         WriteError,
@@ -110,7 +117,7 @@ pub struct Config {
     pub backfill: Backfill,
     /// What makes a block final.
     pub finality: FinalitySource,
-    /// How many blocks each of the three rings holds. See the [crate](crate#the-length-of-the-ring)
+    /// How many blocks the ring of each table holds. See the [crate](crate#the-length-of-the-ring)
     /// for how many are needed.
     pub ring_length: Length,
     /// How long to wait after the head was read and everything up to it was handed on.
@@ -119,32 +126,12 @@ pub struct Config {
     /// wait is one second, and each one after it is twice as long, until something is committed. Up
     /// to as much again is added at random.
     pub max_restart_delay: Duration,
-    /// What the tables are called.
-    pub names: TableNames,
+    /// The tables, at least one. Each has its own ring, commits and progress. Two can have the same
+    /// kind of row and other columns, and none can share a name.
+    pub tables: Vec<TableConfig>,
 }
 
-/// The names by which the tables are created and found again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableNames {
-    /// The name of [`Table::Blocks`].
-    pub blocks: TableName,
-    /// The name of [`Table::Transactions`].
-    pub transactions: TableName,
-    /// The name of [`Table::Logs`].
-    pub logs: TableName,
-}
-
-impl TableNames {
-    fn of(&self, table: Table) -> &TableName {
-        match table {
-            Table::Blocks => &self.blocks,
-            Table::Transactions => &self.transactions,
-            Table::Logs => &self.logs,
-        }
-    }
-}
-
-/// Creates or finds the three tables, and returns the future that keeps them up to date.
+/// Creates or finds the configured tables, and returns the future that keeps them up to date.
 ///
 /// The future runs until something fails that waiting does not repair. Dropping it stops the
 /// extraction, and loses nothing.
@@ -163,13 +150,20 @@ pub async fn new<'a, T: Transport + 'static>(
     tables: &'a TableManager,
     new_writer: impl Fn() -> WriterSetup + Send + Sync,
 ) -> Result<impl Future<Output = Result<Infallible, RunError>> + Send, StartError> {
-    let extraction = Extraction {
-        config,
-        client,
-        tables,
-        new_writer,
+    let start = async {
+        let plan = Plan::new(&config.tables).map_err(StartError::Plan)?;
+        log_plan(&plan);
+        let extraction = Extraction {
+            config,
+            plan: Arc::new(plan),
+            client,
+            tables,
+            new_writer,
+        };
+        let prepared = extraction.prepare().await?;
+        Ok((extraction, prepared))
     };
-    let prepared = extraction.prepare().await.inspect_err(|err| {
+    let (extraction, prepared) = start.await.inspect_err(|err: &StartError| {
         tracing::error!(
             error = %err,
             error_source = logging::error_source(err),
@@ -182,6 +176,10 @@ pub async fn new<'a, T: Transport + 'static>(
 /// Errors returned by [`new`].
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
+    /// The configured tables cannot be made. The node was not asked for anything
+    #[error("the configuration of the tables is not valid")]
+    Plan(#[source] PlanError),
+
     /// The node did not say which chain it is on
     #[error("failed to read the chain ID")]
     ReadChain(#[source] RpcError),
@@ -203,15 +201,15 @@ pub enum StartError {
     #[error("the extraction of {table} did not start")]
     Table {
         /// The table
-        table: Table,
+        table: TableName,
         /// The reason
         source: Box<PrepareError>,
     },
 }
 
 impl StartError {
-    fn of(table: Table, err: PrepareError) -> Self {
-        let source = Box::new(err);
+    fn of(table: &TableName, err: PrepareError) -> Self {
+        let (table, source) = (table.clone(), Box::new(err));
         Self::Table { table, source }
     }
 
@@ -220,7 +218,7 @@ impl StartError {
     fn is_transient(&self) -> bool {
         match self {
             Self::ReadChain(err) | Self::Head(err) => err.is_outage(),
-            Self::OtherChain { .. } => false,
+            Self::Plan(_) | Self::OtherChain { .. } => false,
             Self::Table { source, .. } => match &**source {
                 PrepareError::ResumePoint(ResumePointError::Block(err)) => err.is_outage(),
                 PrepareError::ResumePoint(ResumePointError::Behind { .. }) => true,
@@ -249,15 +247,15 @@ pub enum RunError {
     #[error("the extraction of {table} stopped")]
     Table {
         /// The table that stopped first
-        table: Table,
+        table: TableName,
         /// The reason
         source: Box<TableError>,
     },
 }
 
 impl RunError {
-    fn of(table: Table, err: TableError) -> Self {
-        let source = Box::new(err);
+    fn of(table: &TableName, err: TableError) -> Self {
+        let (table, source) = (table.clone(), Box::new(err));
         Self::Table { table, source }
     }
 
@@ -354,9 +352,10 @@ enum Next {
     Chunk(Chunk),
 }
 
-/// The extraction of one chain. What there is three of, is in the order of [`Table::ALL`].
+/// The extraction of one chain. What there is one of for each table, is in the order of the plan.
 struct Extraction<'a, T, W> {
     config: &'a Config,
+    plan: Arc<Plan>,
     client: &'a Arc<Client<T>>,
     tables: &'a TableManager,
     new_writer: W,
@@ -370,27 +369,38 @@ struct Prepared {
 }
 
 /// Whether each table has a commit since it was last opened.
-#[derive(Default)]
-struct Progress([AtomicBool; 3]);
+struct Progress(BTreeMap<TableName, AtomicBool>);
 
 impl Progress {
-    fn note(&self, table: Table) {
-        self.0[table.index()].store(true, Ordering::Relaxed);
+    fn new(plan: &Plan) -> Self {
+        let tables = plan.tables.iter();
+        Self(
+            tables
+                .map(|table| (table.name.clone(), false.into()))
+                .collect(),
+        )
+    }
+
+    fn note(&self, table: &TableName) {
+        if let Some(progress) = self.0.get(table) {
+            progress.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Whether what failed had succeeded before.
     fn before(&self, err: &RunError) -> bool {
-        match err {
-            RunError::Table { table, .. } => self.0[table.index()].load(Ordering::Relaxed),
-            _ => self.0.iter().any(|table| table.load(Ordering::Relaxed)),
-        }
+        let mut tables = self.0.iter().filter(|(name, _)| match err {
+            RunError::Table { table, .. } => *name == table,
+            _ => true,
+        });
+        tables.any(|(_, progress)| progress.load(Ordering::Relaxed))
     }
 }
 
 impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_, T, W> {
-    /// Opens the tables and finds where they go on. All three are found before any is written to, so
+    /// Opens the tables and finds where they go on. All of them are found before any is written to, so
     /// one that cannot go on leaves the others as they are.
-    async fn prepare(&self) -> Result<[Prepared; 3], StartError> {
+    async fn prepare(&self) -> Result<Vec<Prepared>, StartError> {
         let configured = self.config.chain_id;
         let reported = self.client.chain_id().await;
         let reported = reported.map_err(StartError::ReadChain)?;
@@ -400,9 +410,8 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
                 configured,
             });
         }
-        let [blocks, transactions, logs] = Table::ALL.map(|table| self.open(table));
-        let (blocks, transactions, logs) = tokio::try_join!(blocks, transactions, logs)?;
-        let opened = [blocks, transactions, logs];
+        let opened = self.plan.tables.iter().map(|table| self.open(table));
+        let opened = try_join_all(opened).await?;
 
         let finality = self.config.finality;
         let head = view(self.client, finality)
@@ -411,30 +420,29 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
         let up_to = final_number(&head);
         let mut check = Check::new(self.client, finality, up_to);
         let mut points = Vec::new();
-        let candidates = opened.each_ref().map(Opened::candidates);
-        for (table, candidates) in Table::ALL.into_iter().zip(candidates) {
+        let candidates: Vec<_> = opened.iter().map(Opened::candidates).collect();
+        for (table, candidates) in self.plan.tables.iter().zip(candidates) {
             let point = check.newest_final(candidates).await;
             let point = point.map_err(PrepareError::ResumePoint);
-            points.push(point.map_err(|err| StartError::of(table, err))?);
+            points.push(point.map_err(|err| StartError::of(&table.name, err))?);
         }
         // The tail of a new table begins at a block that is final: where those of the others are, so
         // that the same blocks are history for all, or at the newest one.
         let begun = points.iter().filter_map(|point| point.frontier.as_ref());
         let tail = begun.map(Frontier::tail_start).min().unwrap_or(up_to);
-        let mut points = points.into_iter();
-        Ok(opened.map(|opened| {
-            // SAFETY: there is one for each table.
-            let ResumePoint { seq, frontier } = points.next().expect("a table should have a point");
+        let prepared = opened.into_iter().zip(points).map(|(opened, point)| {
+            let ResumePoint { seq, frontier } = point;
             Prepared {
                 opened,
                 seq,
-                frontier: frontier.unwrap_or_else(|| self.plan(tail)),
+                frontier: frontier.unwrap_or_else(|| self.first_frontier(tail)),
             }
-        }))
+        });
+        Ok(prepared.collect())
     }
 
     /// What a table that has read nothing has to read.
-    fn plan(&self, tail: BlockNum) -> Frontier {
+    fn first_frontier(&self, tail: BlockNum) -> Frontier {
         let start = self.config.start_block;
         let Backfill {
             partitions,
@@ -449,36 +457,34 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
         )
     }
 
-    async fn open(&self, table: Table) -> Result<Opened, StartError> {
+    async fn open(&self, table: &TablePlan) -> Result<Opened, StartError> {
         let Config {
             chain_id,
             start_block,
-            names,
             ..
         } = self.config;
-        let name = names.of(table);
         let creation = ZailCreation {
             setup: (self.new_writer)(),
-            table: table.declaration(name),
+            table: table.declaration(),
             source: Source {
                 name: "evm-rpc".to_owned(),
                 fingerprint: format!("eip155:{chain_id}"),
             },
             start: origin(*start_block),
         };
-        let opened = self.tables.create::<Zail>(name, creation).await;
-        opened.map_err(|err| StartError::of(table, PrepareError::Create(err)))
+        let opened = self.tables.create::<Zail>(&table.name, creation).await;
+        opened.map_err(|err| StartError::of(&table.name, PrepareError::Create(err)))
     }
 
     /// Keeps the tables up to date, and opens them again when that repairs a failure.
     ///
     /// All of them are opened, also when only one has failed. They share what is read, so one that
     /// went back would need blocks that the others have.
-    async fn run(self, first: [Prepared; 3]) -> Result<Infallible, RunError> {
+    async fn run(self, first: Vec<Prepared>) -> Result<Infallible, RunError> {
         let mut restarts = Restarts::new(self.config.max_restart_delay, self.client.next_seed());
         let mut prepared = first;
         loop {
-            let progress = Progress::default();
+            let progress = Progress::new(&self.plan);
             let mut err = match self.follow(prepared, &progress).await {
                 Err(err) => err,
                 Ok(never) => match never {},
@@ -503,25 +509,30 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
     /// Reads and writes from one opening of the tables to the first failure.
     async fn follow(
         &self,
-        mut prepared: [Prepared; 3],
+        mut prepared: Vec<Prepared>,
         progress: &Progress,
     ) -> Result<Infallible, RunError> {
-        let history = stretches(prepared.each_mut().map(|table| &mut table.frontier));
-        let lowest_tail = prepared.each_ref().map(|table| table.frontier.tail_start());
-        let positions = prepared.each_ref().map(|table| table.frontier.tail());
+        let frontiers = prepared.iter_mut().map(|table| &mut table.frontier);
+        let history = stretches(frontiers.collect());
+        let lowest_tail = prepared.iter().map(|table| table.frontier.tail_start());
+        let lowest_tail = lowest_tail.min().unwrap_or(BlockNum::new(0));
+        let positions = prepared.iter().map(|table| table.frontier.tail());
+        let positions: Vec<_> = positions.collect();
+        let names = || self.plan.tables.iter().map(|table| &table.name);
 
         let mut writers = Vec::new();
-        for (table, prepared) in Table::ALL.into_iter().zip(prepared) {
+        for (table, prepared) in names().zip(prepared) {
             let writer = resume(table, prepared).await;
             writers.push(writer.map_err(|err| RunError::of(table, err))?);
         }
-        let round = Round::begin(self.client, self.config.finality).await;
+        let round = Round::begin(self.client, &self.plan, self.config.finality).await;
         let round = round.map_err(RunError::Head)?;
         let mut tails = Vec::new();
         let mut readers = Vec::new();
-        for (table, position) in Table::ALL.into_iter().zip(positions) {
+        for (table, position) in positions.into_iter().enumerate() {
             let opened = self.open_tail(&round, table, position).await;
-            let (tail, reader) = opened.map_err(|err| RunError::of(table, err))?;
+            let name = &self.plan.tables[table].name;
+            let (tail, reader) = opened.map_err(|err| RunError::of(name, err))?;
             tails.push(tail);
             readers.push(reader);
         }
@@ -531,9 +542,14 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
             max_restart_delay,
             ..
         } = self.config;
-        let (mut pipelines, chunks) =
-            Pipelines::start(self.client, backfill, *max_restart_delay, history);
-        let drains = Table::ALL.into_iter().zip(writers).zip(readers).zip(chunks);
+        let (mut pipelines, chunks) = Pipelines::start(
+            self.client,
+            &self.plan,
+            backfill,
+            *max_restart_delay,
+            history,
+        );
+        let drains = names().zip(writers).zip(readers).zip(chunks);
         let drains = drains.map(|(((table, writer), reader), chunks)| {
             let drain = self.drain(table, reader, chunks, writer, progress);
             async move { drain.await.map_err(|err| RunError::of(table, err)) }
@@ -541,7 +557,6 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
         // A tail waits when its ring is full, and a pipeline when a chunk is not taken, so neither is
         // further ahead than that.
         let backfill = async { pipelines.finish().await.map_err(RunError::Backfill) };
-        let lowest_tail = lowest_tail.into_iter().min().unwrap_or(BlockNum::new(0));
         let ended = tokio::try_join!(
             self.poll(&round, tails, lowest_tail),
             backfill,
@@ -554,7 +569,7 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
     async fn open_tail<'r>(
         &self,
         round: &'r Round<'_, T>,
-        table: Table,
+        table: usize,
         position: Position,
     ) -> Result<(Tail<TableNode<'r, T>>, Reader<Link>), TableError> {
         let start = match position {
@@ -566,7 +581,7 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
         };
         let options = ring::Options {
             length: self.config.ring_length,
-            schema: table.schema(),
+            schema: SchemaRef::clone(&self.plan.tables[table].schema),
             readers: NonZeroUsize::MIN,
         };
         let opened = chain::open(TableNode::new(round, table), &options, start).await;
@@ -591,13 +606,11 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
         loop {
             let limit = BlockNum::new(reached.get().saturating_add(ahead));
             if let Some(number) = round.next(limit).await.map_err(RunError::Head)? {
-                let ticks = Table::ALL
-                    .into_iter()
-                    .zip(tails)
-                    .map(|(table, tail)| async move {
-                        let ticked = tail.tick().await.map_err(TableError::Tail);
-                        ticked.map_err(|err| RunError::of(table, err))
-                    });
+                let ticks = self.plan.tables.iter().zip(tails);
+                let ticks = ticks.map(|(table, tail)| async move {
+                    let ticked = tail.tick().await.map_err(TableError::Tail);
+                    ticked.map_err(|err| RunError::of(&table.name, err))
+                });
                 tails = try_join_all(ticks).await?;
                 reached = number;
             }
@@ -611,7 +624,7 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
     /// The tail knows why it ended.
     async fn drain(
         &self,
-        table: Table,
+        table: &TableName,
         mut reader: Reader<Link>,
         mut chunks: Receiver<Chunk>,
         mut writer: TableWriter,
@@ -663,7 +676,7 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
 }
 
 /// Takes the table back to where it goes on. That is a commit of its own if anything follows.
-async fn resume(table: Table, prepared: Prepared) -> Result<TableWriter, TableError> {
+async fn resume(table: &TableName, prepared: Prepared) -> Result<TableWriter, TableError> {
     let Prepared {
         opened,
         seq,
@@ -684,6 +697,22 @@ async fn resume(table: Table, prepared: Prepared) -> Result<TableWriter, TableEr
         "table resumed"
     );
     Ok(TableWriter::new(appender, resumed, settled, frontier))
+}
+
+fn log_plan(plan: &Plan) {
+    for table in &plan.tables {
+        tracing::info!(
+            table_name = %table.name,
+            row_kind = ?table.kind,
+            columns = ?table.columns,
+            "table planned"
+        );
+    }
+    tracing::info!(
+        whole_transactions = plan.calls.whole_transactions,
+        receipts = plan.calls.receipts,
+        "calls planned"
+    );
 }
 
 fn log_stop(err: &RunError) {

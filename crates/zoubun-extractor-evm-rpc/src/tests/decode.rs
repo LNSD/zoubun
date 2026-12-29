@@ -1,31 +1,33 @@
 //! What of a node's JSON is refused, and for which reason.
 
+use arrow_array::{
+    cast::AsArray as _,
+    types::Int32Type,
+};
 use serde_json::{
     Value,
     json,
 };
 use zoubun_schema::block::{
     BlockHash,
-    BlockNum,
-    Timestamp,
     TxHash,
 };
 
+use super::plan::with_columns;
 use crate::{
-    link::Link,
-    rpc::{
-        ContentError,
+    decode::{
         Contradiction,
-        decode::{
-            log_rows,
-            match_receipts,
-            match_transactions,
-            transaction_rows,
-        },
-        wire::{
-            RawReceipt,
-            RawTransaction,
-        },
+        Extracted,
+        match_receipts,
+        match_transactions,
+    },
+    plan::Plan,
+    table::RowKind,
+    wire::{
+        RawBlock,
+        RawReceipt,
+        RawTransaction,
+        RawTransactions,
     },
 };
 
@@ -70,19 +72,6 @@ fn receipts() -> Value {
     ])
 }
 
-fn link() -> Link {
-    Link {
-        number: BlockNum::new(7),
-        hash: BlockHash::new(BLOCK),
-        parent_hash: BlockHash::new([0; 32]),
-    }
-}
-
-fn time() -> Timestamp {
-    let time = Timestamp::from_block_secs(1, link().number);
-    time.expect("the time should be in range")
-}
-
 /// Two legacy transactions of one block.
 fn transactions() -> Value {
     let transaction = |index: usize| {
@@ -100,9 +89,35 @@ fn transactions() -> Value {
             "r": "0x1",
             "s": "0x1",
             "v": "0x1b",
+            "type": "0x0",
+            "authorizationList": null,
         })
     };
     json!([transaction(0), transaction(1)])
+}
+
+/// A block with those transactions.
+fn block_json() -> Value {
+    let hash = hex([1; 32]);
+    json!({
+        "number": "0x7",
+        "hash": hex(BLOCK),
+        "parentHash": hash,
+        "timestamp": "0x1",
+        "sha3Uncles": hash,
+        "miner": format!("{:#042x}", 3),
+        "stateRoot": hash,
+        "transactionsRoot": hash,
+        "receiptsRoot": hash,
+        "logsBloom": "0x",
+        "difficulty": "0x0",
+        "gasLimit": "0x0",
+        "gasUsed": "0x0",
+        "extraData": "0x",
+        "mixHash": hash,
+        "nonce": "0x0",
+        "transactions": transactions(),
+    })
 }
 
 fn decode<T: serde::de::DeserializeOwned>(json: Value) -> T {
@@ -246,47 +261,200 @@ fn match_transactions_with_one_that_is_elsewhere_fails() {
 }
 
 #[test]
-fn transaction_rows_with_a_value_that_no_row_holds_fails() {
-    let too_many_digits = format!("0x{}", "f".repeat(64));
-    let changes = [
-        ("v", json!("0x2"), "signature"),
-        ("v", Value::Null, "signature"),
-        // No legacy transaction, so the chain has to be named.
-        ("type", json!("0x2"), "signature"),
-        ("type", json!("0x80000000"), "not a transaction type"),
+fn rows_with_a_value_that_no_column_holds_fails_only_for_its_field() {
+    let too_many_digits = json!(format!("0x{}", "f".repeat(64)));
+    let delegation = json!([{
+        "chainId": "0x1",
+        "address": format!("{:#042x}", 1),
+        "nonce": "0x0",
+        "yParity": "0x100",
+        "r": "0x1",
+        "s": "0x1",
+    }]);
+    let (block, transaction, log) = (RowKind::Block, RowKind::Transaction, RowKind::Log);
+    let topics = json!(vec![hex([1; 32]); 5]);
+    // A chain ID of 65 bits, and an even `v`.
+    let long_chain = json!("0x20000000000000024");
+    let cases = [
         (
-            "gasPrice",
-            json!(too_many_digits),
-            "'gasPrice' is out of range",
+            block,
+            "difficulty",
+            "/block/difficulty",
+            too_many_digits.clone(),
+            "'difficulty' is out",
+        ),
+        (
+            transaction,
+            "gas_price",
+            "/block/transactions/1/gasPrice",
+            too_many_digits,
+            "'gasPrice' is out",
+        ),
+        (
+            transaction,
+            "type",
+            "/block/transactions/1/type",
+            json!("0x80000000"),
+            "not a transaction type",
+        ),
+        (
+            transaction,
+            "v_parity",
+            "/block/transactions/1/v",
+            json!("0x2"),
+            "signature",
+        ),
+        (
+            transaction,
+            "v_parity",
+            "/block/transactions/1/v",
+            Value::Null,
+            "signature",
+        ),
+        (
+            transaction,
+            "chain_id",
+            "/block/transactions/1/v",
+            Value::Null,
+            "signature",
+        ),
+        (
+            transaction,
+            "chain_id",
+            "/block/transactions/1/v",
+            long_chain,
+            "signature",
+        ),
+        // No legacy transaction, so the chain has to be named, and `v` can only be 0 or 1.
+        (
+            transaction,
+            "chain_id",
+            "/block/transactions/1/type",
+            json!("0x2"),
+            "signature",
+        ),
+        (
+            transaction,
+            "v_parity",
+            "/block/transactions/1/type",
+            json!("0x2"),
+            "signature",
+        ),
+        (
+            transaction,
+            "authorization_list",
+            "/block/transactions/1/authorizationList",
+            delegation,
+            "parity of a delegation",
+        ),
+        (
+            transaction,
+            "status",
+            "/receipts/1/status",
+            json!("0x2"),
+            "status of a receipt",
+        ),
+        (
+            log,
+            "topic0",
+            "/receipts/1/logs/0/topics",
+            topics.clone(),
+            "5 topics",
+        ),
+        (
+            log,
+            "topic3",
+            "/receipts/1/logs/0/topics",
+            topics,
+            "5 topics",
         ),
     ];
-    for (field, value, message) in changes {
+    for (kind, column, place, value, message) in cases {
         //* Given
-        let mut transactions = transactions();
-        transactions[1][field] = value;
-        let transactions: Vec<RawTransaction> = decode(transactions);
-        let receipts = matched(receipts()).expect("the receipts should match");
+        let mut answers = json!({ "block": block_json(), "receipts": receipts() });
+        *answers.pointer_mut(place).expect("the field should exist") = value;
+        let block: RawBlock<_> = decode(answers["block"].take());
+        let block = Extracted::new(
+            block.header,
+            RawTransactions::Whole(block.transactions),
+            Some(decode(answers["receipts"].take())),
+        );
+        let block = block.expect("the parts should agree");
+        let rows = |columns: &[&str]| {
+            let table = with_columns(kind, columns);
+            let plan = Plan::new(&[table]).expect("the fields should be known");
+            plan.rows(&block)
+        };
 
         //* When
-        let result = transaction_rows(link(), time(), transactions, &receipts);
+        let results = [
+            rows(&["block_num", "timestamp", column]),
+            rows(&["block_num", "timestamp"]),
+        ];
 
         //* Then
-        let err = result.expect_err("the transaction should be refused");
-        assert!(err.to_string().contains(message), "got '{err}' for {field}");
+        let [named, unnamed] = results;
+        let err = named.expect_err("the value should be refused");
+        assert!(
+            err.to_string().contains(message),
+            "got '{err}' for {column} at {place}"
+        );
+        assert!(
+            unnamed.is_ok(),
+            "{place} is of no other column, got {unnamed:?}"
+        );
     }
 }
 
 #[test]
-fn log_rows_with_more_than_4_topics_fails() {
-    //* Given
-    let mut receipts = receipts();
-    receipts[1]["logs"][0]["topics"] = json!(vec![hex([1; 32]); 5]);
-    let receipts = matched(receipts).expect("the receipts should match");
+fn new_with_a_transaction_elsewhere_and_no_receipts_fails() {
+    for (field, value) in [
+        ("blockHash", json!(hex([0xee; 32]))),
+        ("transactionIndex", json!("0x0")),
+    ] {
+        //* Given
+        let mut block = block_json();
+        block["transactions"][1][field] = value;
+        let block: RawBlock<RawTransaction> = decode(block);
+        let transactions = RawTransactions::Whole(block.transactions);
 
-    //* When
-    let result = log_rows(link(), time(), receipts);
+        //* When
+        let result = Extracted::new(block.header, transactions, None);
 
-    //* Then
-    let err = result.expect_err("the log should be refused");
-    assert!(matches!(err, ContentError::Topics(5)), "got {err:?}");
+        //* Then
+        let err = result.expect_err("the transaction should be refused");
+        assert_eq!(err, Contradiction::Transaction { index: 1 }, "for {field}");
+    }
+}
+
+#[test]
+fn rows_with_fields_that_older_nodes_leave_out_reads_type_and_parity() {
+    // Without a type it is a legacy transaction. Without `yParity` the parity is `v`.
+    let legacy = json!({ "v": "0x1c" });
+    let typed = json!({ "type": "0x2", "chainId": "0x1", "v": "0x1" });
+    for (set, left_out, expected) in [(legacy, "type", 0), (typed, "yParity", 2)] {
+        //* Given
+        let mut block = block_json();
+        let raw = block["transactions"][1].as_object_mut();
+        let raw = raw.expect("a transaction should be an object");
+        raw.extend(set.as_object().expect("it should be an object").clone());
+        raw.remove(left_out);
+        let block: RawBlock<RawTransaction> = decode(block);
+        let transactions = RawTransactions::Whole(block.transactions);
+        let block = Extracted::new(block.header, transactions, None);
+        let block = block.expect("the block should agree");
+        let columns = ["block_num", "timestamp", "type", "v_parity"];
+        let table = with_columns(RowKind::Transaction, &columns);
+        let plan = Plan::new(&[table]).expect("the fields should be known");
+
+        //* When
+        let rows = plan.rows(&block).expect("the rows should be made");
+
+        //* Then
+        let rows = rows.of(0).rows.expect("there should be rows");
+        let types = rows.column(2).as_primitive::<Int32Type>();
+        assert_eq!(types.value(1), expected, "without {left_out}");
+        let parity = rows.column(3).as_boolean();
+        assert!(parity.value(1), "the parity is odd without {left_out}");
+    }
 }

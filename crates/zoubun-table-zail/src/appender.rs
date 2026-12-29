@@ -455,8 +455,10 @@ impl Appender {
     }
 
     /// Writes one file with the rows from `from_row` on.
+    // Mutable although nothing changes: an `IdSource` is not `Sync`, so a shared borrow across the
+    // awaits would keep an append from moving between threads.
     async fn store<R: Rows>(
-        &self,
+        &mut self,
         file: FileId,
         from_row: u64,
         rows: &R,

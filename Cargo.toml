@@ -3,6 +3,7 @@ members = [
   "crates/zoubun",
   "crates/zoubun-diff",
   "crates/zoubun-extractor-evm-rpc",
+  "crates/zoubun-extractor-evm-rpc-testing",
   "crates/zoubun-file-store",
   "crates/zoubun-file-store-testing",
   "crates/zoubun-schema",

@@ -66,6 +66,9 @@ mod table;
 #[cfg(test)]
 mod tests;
 
+// The number of an entry, which most of this API takes or returns.
+pub use zoubun_file_store::meta::Seq;
+
 pub use self::{
     appender::{
         AppendError,

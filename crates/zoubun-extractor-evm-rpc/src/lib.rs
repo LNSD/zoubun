@@ -19,9 +19,9 @@
 //! **Each block is asked for once**, with its receipts, and gives the rows of all three tables. Each
 //! table has its own commits, so one can be ahead of another for a while.
 //!
-//! - **History** goes straight to the tables, at +1. A pipeline of three tasks reads each range: it
-//!   asks for blocks ahead of the one that is due, makes rows of the replies, and puts
-//!   [`commit_blocks`](Backfill::commit_blocks) of them into one commit. A late block holds back only
+//! - **History** goes straight to the tables, at +1. A pipeline of two tasks reads each range: it
+//!   asks for blocks ahead of the one that is due, has several replies decoded at once, and puts
+//!   [`commit_blocks`](Backfill::commit_blocks) blocks into one commit. A late block holds back only
 //!   those after it, and [`reorder_blocks`](Backfill::reorder_blocks) bounds how many wait for it.
 //! - **The tail** goes through a ring for each table. The [chain module](zoubun_diff::chain) of
 //!   `zoubun-diff` finds forks and says what to take back. Nothing here decides about a fork. Each
@@ -31,7 +31,8 @@
 //!
 //! Every queue in between is short. When commits are slow, reading waits, and a table that is slower
 //! than the others holds them back. No more than [`max_requests`](rpc::Options::max_requests)
-//! requests are open at a time.
+//! requests are open at a time, and no more than [`max_decodes`](rpc::Options::max_decodes) replies are
+//! decoded, on [threads of their own](rpc#decoding).
 //!
 //! Every commit stores what is left to read after it: where the tail is, and the ranges that are not
 //! finished. The number in a boundary is the lowest block that is missing. Where two ranges meet, and

@@ -3,6 +3,7 @@
 mod backfill;
 mod chain;
 mod compression;
+mod decodes;
 mod faults;
 mod resilience;
 mod restarts;

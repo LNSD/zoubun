@@ -322,6 +322,30 @@ async fn run_with_a_block_of_history_that_stays_incomplete_stops_before_it() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn run_with_a_request_that_fails_in_its_middle_stops_before_that_block() {
+    //* Given
+    let mut world = world_with_history();
+    world.config.backfill.request_blocks = size(3);
+    // One request asks for blocks 3 to 5.
+    world
+        .node
+        .fail(Ask::Receipts(4), usize::MAX, Fault::ShortReceipts);
+
+    //* When
+    let err = world.run().await;
+
+    //* Then
+    let err = err.backfill_error();
+    assert!(matches!(err, BackfillError::Read(_)), "got {err:?}");
+    for stored in world.read_all().await {
+        assert!(stored.position <= 4, "block 4 is not passed");
+    }
+    world.node.calm();
+    world.run_to_head().await;
+    world.assert_equals_chain().await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn run_with_a_stalled_store_stops_asking_and_loses_nothing() {
     //* Given
     let mut world = World::new(&[1; 120]);
@@ -354,9 +378,8 @@ async fn run_with_a_stalled_store_stops_asking_and_loses_nothing() {
     assert_eq!(early, late, "nothing new is asked for");
     let asked = late.expect("history should be asked for");
     // Three commits of 2 blocks: with the store, waiting for it, and being handed on. One that is
-    // not full. Two queues of 2, and a block in the hands of each stage. Then the 4 that may wait
-    // for a lower one.
-    let most = 3 * 2 + 1 + 2 * 2 + 2 + 4;
+    // not full. A queue of 2, and the block that is due. Then the 4 that may wait for a lower one.
+    let most = 3 * 2 + 1 + 2 + 1 + 4;
     assert!(
         asked <= committed + most,
         "block {asked} is asked for, {committed} is next"

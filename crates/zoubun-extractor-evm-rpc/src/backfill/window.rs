@@ -1,9 +1,10 @@
 //! Which blocks a pipeline asks for next, and when it passes a reply on, as a state machine without
 //! I/O.
 //!
-//! [`Window`] has two budgets. One is for the requests that wait for the node, the other for blocks
-//! that were answered before a lower one. A late block uses up the second and leaves the first free.
-//! The rule that carries the order: only the lowest request that was not passed on is ever passed on.
+//! [`Window`] has two budgets. One is for the requests that wait for the node, or for the decode of
+//! their reply. The other is for blocks that are done before a lower one. A late block uses up the
+//! second and leaves the first free. The rule that carries the order: only the lowest request that was
+//! not passed on is ever passed on.
 
 use std::{
     collections::BTreeSet,
@@ -20,7 +21,7 @@ pub struct Window {
     due: u64,
     /// The first block that was not asked for.
     next: u64,
-    /// The requests that were not answered.
+    /// The requests that are not done.
     in_flight: BTreeSet<u64>,
     /// Whether the next stage takes a reply.
     has_room: bool,
@@ -29,11 +30,11 @@ pub struct Window {
 /// How far ahead of the block that is due a pipeline may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Limits {
-    /// The most requests that wait for an answer. At least 1.
+    /// The most requests that wait for an answer, or for its decode. At least 1.
     pub requests: usize,
     /// How many blocks one request asks for. At least 1.
     pub request_blocks: u64,
-    /// The most blocks that are answered and wait for a lower one.
+    /// The most blocks that are done and wait for a lower one.
     pub reorder_blocks: u64,
 }
 
@@ -42,8 +43,8 @@ pub struct Limits {
 pub enum Event {
     /// The pipeline begins.
     Start,
-    /// The request that begins with this block was answered, or failed.
-    Answered(u64),
+    /// The request that begins with this block is done: its reply is decoded, or it failed.
+    Done(u64),
     /// The next stage takes one reply.
     Room,
 }
@@ -76,7 +77,7 @@ impl Window {
     pub fn step(&mut self, event: Event) -> Vec<Action> {
         match event {
             Event::Start => {}
-            Event::Answered(first) => {
+            Event::Done(first) => {
                 self.in_flight.remove(&first);
             }
             Event::Room => self.has_room = true,
@@ -115,7 +116,7 @@ impl Window {
         after.min(self.end)
     }
 
-    /// The blocks that are answered and wait for a lower one.
+    /// The blocks that are done and wait for a lower one.
     pub fn waiting(&self) -> u64 {
         let mut waiting = 0;
         let mut first = self.after(self.due);
@@ -128,7 +129,7 @@ impl Window {
         waiting
     }
 
-    /// The requests that were not answered.
+    /// The requests that are not done.
     #[cfg(test)]
     pub const fn in_flight(&self) -> &BTreeSet<u64> {
         &self.in_flight

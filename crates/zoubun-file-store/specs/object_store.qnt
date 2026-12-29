@@ -1,15 +1,16 @@
 /// The object store below `zoubun-file-store`: its state, and the operations the crate calls.
 ///
-/// **Covers** the conditional create, the get (whole, ranged, and conditional on a version), the
-/// listing under a group's segment from an offset, and the delete. Each outcome an operation can
-/// have is an action of its own.
+/// **Covers** the conditional create, the get (also conditional on a version), the listing under a
+/// group's segment from an offset, and the delete. Each outcome that a specification built on the
+/// store uses is an action of its own.
 ///
-/// **Leaves out** what the crate never calls, such as an overwriting put and a copy. Also the write
+/// **Leaves out** what the crate never calls, such as an overwriting put and a copy. Also the get of
+/// a range, and the get and the listing that fail: they change nothing in the store. Also the write
 /// of a file in parts: the model check of the writer, `src/tests/check_writer.rs`, holds it, and the
 /// simulation of ZAIL reaches its faults. Also the listing of groups, objects that something else
 /// wrote, and how a key is spelled: Rust alone holds and checks those.
 ///
-/// What the store promises is stated here and nowhere else, as the three constants below. A
+/// What the store promises is stated here and nowhere else, as the four constants below. A
 /// specification built on the store imports this module and writes no store of its own.
 ///
 /// Every action here assigns the three variables of this module and no other, so an action of the
@@ -21,6 +22,9 @@ module object_store {
   const CONSISTENT_READ: bool
   /// A listing sees every write that has returned.
   const CONSISTENT_LIST: bool
+  /// An object has a version that no earlier object at its key had. Without it all of them have the
+  /// same one, as on a store that returns no ETag.
+  const DISTINCT_VERSIONS: bool
 
   type Option[a] = Some(a) | None
 
@@ -29,7 +33,7 @@ module object_store {
   type Key = { group: int, segment: Segment, name: Name, extension: str }
 
   /// Content is opaque: a number that the importing specification gives a meaning.
-  /// The version stands for the ETag, and tells two objects apart that had the same key.
+  /// The version is what the store reports, and stands for the ETag.
   type Object = { content: int, version: int }
 
   /// A write whose caller already has an error, and that can still be applied.
@@ -105,10 +109,13 @@ module object_store {
   }
 
   action write(key: Key, content: int): bool = {
-    val version = versions.countOf(key) + 1
+    val count = versions.countOf(key) + 1
     all {
-      objects' = objects.put(key, { content: content, version: version }),
-      versions' = versions.put(key, version),
+      objects' = objects.put(key, {
+        content: content,
+        version: if (DISTINCT_VERSIONS) count else 1,
+      }),
+      versions' = versions.put(key, count),
     }
   }
 
@@ -193,26 +200,8 @@ module object_store {
     untouched,
   }
 
-  action getFailed: bool = untouched
-
-  /// An object has two parts, which is enough to tell a part from the whole.
-  action getRangeFound(key: Key, condition: Condition, part: int): bool = all {
-    Set(0, 1).contains(part),
-    getFound(key, condition),
-  }
-
-  action getRangeNotFound(key: Key, condition: Condition): bool = getNotFound(key, condition)
-
-  action getRangeFailed: bool = untouched
-
   action listComplete(group: int, segment: Segment, offset: Offset, found: Set[Key]): bool = all {
     listings(group, segment, offset).contains(found),
-    untouched,
-  }
-
-  /// The listing fails after `after` objects.
-  action listBroken(group: int, segment: Segment, offset: Offset, after: int): bool = all {
-    after <= objects.under(group, segment, offset).size(),
     untouched,
   }
 }

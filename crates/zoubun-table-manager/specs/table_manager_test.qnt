@@ -5,7 +5,8 @@
 module table_manager_test {
   import table_manager(
     CLAIMANTS = Set(1, 2, 3), NAMES = Set(1, 2, 3), MAX_CLAIMS = 8, MAX_FAULTS = 4,
-    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true
+    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).* from "./table_manager"
 
   /// Every invariant. `quint test` checks none by itself.
@@ -59,7 +60,8 @@ module table_manager_test {
 module without_atomic_create {
   import table_manager(
     CLAIMANTS = Set(1, 2), NAMES = Set(1, 2), MAX_CLAIMS = 2, MAX_FAULTS = 1,
-    ATOMIC_CREATE = false, CONSISTENT_READ = true, CONSISTENT_LIST = true
+    ATOMIC_CREATE = false, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).* from "./table_manager"
 
   /// A late publish replaces the entry of another, after its claimant took the next number: the
@@ -77,7 +79,8 @@ module without_atomic_create {
 module without_consistent_read {
   import table_manager(
     CLAIMANTS = Set(1), NAMES = Set(1), MAX_CLAIMS = 1, MAX_FAULTS = 1,
-    ATOMIC_CREATE = true, CONSISTENT_READ = false, CONSISTENT_LIST = true
+    ATOMIC_CREATE = true, CONSISTENT_READ = false, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).* from "./table_manager"
 
   /// The claimant can miss its own entry. It publishes again, is refused, and loses only time.
@@ -91,7 +94,8 @@ module without_consistent_read {
 module without_consistent_list {
   import table_manager(
     CLAIMANTS = Set(1, 2), NAMES = Set(1), MAX_CLAIMS = 2, MAX_FAULTS = 0,
-    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = false
+    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = false,
+    DISTINCT_VERSIONS = true
   ).* from "./table_manager"
 
   /// A claimant misses the entry of its name and wants the same number. The create refuses it, and

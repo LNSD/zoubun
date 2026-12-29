@@ -142,6 +142,7 @@ check-spec:
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_atomic_create
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_consistent_read
     quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_consistent_list
+    quint test {{FILE_STORE_SPECS}}/file_store_test.qnt --main without_distinct_versions
     quint run {{FILE_STORE_SPECS}}/file_store_test.qnt --main file_store_test --step weightedStep --seed 28 --max-samples 1000 --max-steps 40
     quint typecheck {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt
     quint test {{TABLE_MANAGER_SPECS}}/table_manager_test.qnt --main table_manager_test --max-samples 100
@@ -155,6 +156,14 @@ check-spec:
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_consistent_read --max-samples 100
     quint test {{ZAIL_SPECS}}/zail_test.qnt --main without_consistent_list --max-samples 100
     quint run {{ZAIL_SPECS}}/zail_test.qnt --main zail_test --step weightedStep --invariants isChain isHighest countedIsLogged --seed 30 --max-samples 1000 --max-steps 50
+
+FILE_STORE_INVARIANTS := "createIsExclusive filesNeverChange writesStayVisible deletedFilesAreGone publishIsExclusive entriesNeverChange"
+
+# Visit every state of the small instances of the file store specification (quint, with TLC)
+[group: 'test']
+verify-spec:
+    quint verify {{FILE_STORE_SPECS}}/file_store.qnt --main file_store_entries --invariants {{FILE_STORE_INVARIANTS}} --backend tlc
+    quint verify {{FILE_STORE_SPECS}}/file_store.qnt --main file_store_files --invariants {{FILE_STORE_INVARIANTS}} --backend tlc
 
 # Replay traces of the specifications on the crates (profile: quint)
 [group: 'test']

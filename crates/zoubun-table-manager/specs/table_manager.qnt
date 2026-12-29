@@ -297,6 +297,7 @@ module table_manager {
 module table_manager_small {
   import table_manager(
     CLAIMANTS = Set(1, 2), NAMES = Set(1, 2), MAX_CLAIMS = 3, MAX_FAULTS = 1,
-    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true
+    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).*
 }

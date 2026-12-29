@@ -5,7 +5,8 @@
 module zail_test {
   import zail(
     WRITERS = Set(1, 2, 3), LABELS = Set(1, 2), MAX_HEAD = 6, MAX_OPENS = 9, MAX_FAULTS = 4,
-    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true
+    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).* from "./zail"
 
   /// Every invariant. `quint test` checks none by itself.
@@ -102,7 +103,8 @@ module zail_test {
 module without_atomic_create {
   import zail(
     WRITERS = Set(1, 2), LABELS = Set(1, 2), MAX_HEAD = 4, MAX_OPENS = 3, MAX_FAULTS = 1,
-    ATOMIC_CREATE = false, CONSISTENT_READ = true, CONSISTENT_LIST = true
+    ATOMIC_CREATE = false, CONSISTENT_READ = true, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).* from "./zail"
 
   /// A late publish replaces a commit that its writer was told counts. The log is still a chain, so
@@ -132,7 +134,8 @@ module without_atomic_create {
 module without_consistent_read {
   import zail(
     WRITERS = Set(1), LABELS = Set(1), MAX_HEAD = 3, MAX_OPENS = 1, MAX_FAULTS = 1,
-    ATOMIC_CREATE = true, CONSISTENT_READ = false, CONSISTENT_LIST = true
+    ATOMIC_CREATE = true, CONSISTENT_READ = false, CONSISTENT_LIST = true,
+    DISTINCT_VERSIONS = true
   ).* from "./zail"
 
   /// The entry was written and the reply lost, and the writer misses it when it reads it back. It
@@ -150,7 +153,8 @@ module without_consistent_read {
 module without_consistent_list {
   import zail(
     WRITERS = Set(1, 2), LABELS = Set(1), MAX_HEAD = 3, MAX_OPENS = 2, MAX_FAULTS = 0,
-    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = false
+    ATOMIC_CREATE = true, CONSISTENT_READ = true, CONSISTENT_LIST = false,
+    DISTINCT_VERSIONS = true
   ).* from "./zail"
 
   /// Another writer undoes the commit before its own writer has listed. That writer does not see the

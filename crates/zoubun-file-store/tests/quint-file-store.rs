@@ -122,6 +122,8 @@ struct Replay {
     /// The ETags each key has had, in order. The specification numbers them from 1.
     e_tags: BTreeMap<Key, Vec<String>>,
     lives: BTreeMap<Key, Life>,
+    /// How many objects each key has held, counted as they appear and without their ETags.
+    held: BTreeMap<Key, i64>,
 }
 
 struct Client {
@@ -135,6 +137,8 @@ struct Opened {
     file: File,
     key: Key,
     version: i64,
+    /// Which of the objects that its key has held it is.
+    nth: i64,
     /// The call that opened it.
     call: usize,
 }
@@ -239,6 +243,7 @@ impl Replay {
             history: History::default(),
             e_tags: BTreeMap::new(),
             lives: BTreeMap::new(),
+            held: BTreeMap::new(),
         }
     }
 
@@ -270,11 +275,13 @@ impl Replay {
         if let (Op::Open(group, id), Some(file)) = (op, file) {
             let key = key_of(Object::File(group, id));
             let version = self.versions()[&key];
+            let nth = self.held[&key];
             let caller = self.clients.get_mut(&client).context("unknown client")?;
             caller.opened = Some(Opened {
                 file,
                 key,
                 version,
+                nth,
                 call,
             });
         }
@@ -332,9 +339,13 @@ impl Replay {
             if e_tags.last() != Some(&object.e_tag) {
                 e_tags.push(object.e_tag);
             }
-            self.lives.entry(key).or_insert_with(|| Life {
-                original: decode(&object.content),
-                confirmed: 0,
+            let held = self.held.entry(key.clone()).or_default();
+            self.lives.entry(key).or_insert_with(|| {
+                *held += 1;
+                Life {
+                    original: decode(&object.content),
+                    confirmed: 0,
+                }
             });
         }
         self.history.observe(&Snapshot::of(&self.backend));
@@ -454,7 +465,7 @@ struct Life {
 #[serde(tag = "tag", content = "value")]
 enum Handle {
     Closed,
-    Opened { key: Key, version: i64 },
+    Opened { key: Key, version: i64, nth: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -533,6 +544,7 @@ impl State<Replay> for Specified {
                 .map_or(Handle::Closed, |opened| Handle::Opened {
                     key: opened.key.clone(),
                     version: opened.version,
+                    nth: opened.nth,
                 });
             (*id, handle)
         });

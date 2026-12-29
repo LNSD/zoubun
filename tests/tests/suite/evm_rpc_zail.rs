@@ -19,5 +19,6 @@ mod log;
 mod restarts;
 mod sharing;
 mod store;
+mod traces;
 mod wire;
 mod world;

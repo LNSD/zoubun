@@ -292,6 +292,13 @@ impl World {
         !listed.expect("the names should be read").is_empty()
     }
 
+    /// The names of the tables that the store has.
+    pub async fn table_names(&self) -> Vec<String> {
+        let listed = self.tables().list().await;
+        let listed = listed.expect("the names should be read").into_iter();
+        listed.map(|table| table.name.to_string()).collect()
+    }
+
     /// Finds the table by its name alone, and reads all of it.
     pub async fn read(&self, name: &str) -> Stored {
         let mut tables = self.config.tables.iter();

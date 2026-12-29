@@ -1,4 +1,5 @@
-//! Follows an EVM chain over JSON-RPC, and keeps its blocks, transactions and logs in ZAIL tables.
+//! Follows an EVM chain over JSON-RPC, and keeps its blocks, transactions, logs and, if configured,
+//! traces in ZAIL tables.
 //!
 //! The future of [`new`] asks a node for blocks through a [`Client`](rpc::Client) and commits their
 //! rows to the configured [tables](Config::tables), which it creates and finds again by name. The sum
@@ -43,6 +44,21 @@
 //! the columns that are lists.
 #![doc = include_str!("catalog.md")]
 //!
+//! # What traces need
+//!
+//! A table of [traces](RowKind::Trace) is optional. It needs a node that serves `trace_block`, which
+//! is not a standard method: many nodes and hosted endpoints lack it, or have to be configured for it.
+//! The node runs the transactions of a block again to answer it, so it also needs the state from before
+//! each block that is read. For history that is an archive node.
+//!
+//! The start asks for the traces of the newest block, and ends with [`StartError::Traces`] if the node
+//! refuses. Then no table is created. That the node has the state of an old block shows only when that
+//! block is read, and ends the run if it does not.
+//!
+//! The rows are what the node says. Nodes differ in whether they report rewards, in the text of an error,
+//! and in what they leave of the result of an entry that failed. Only two things are made equal: a
+//! `selfdestruct` is stored as `suicide`, and `status` is found from the errors.
+//!
 //! # From the node to a table
 //!
 //! What was final when the tables were created is history. It is cut into
@@ -50,7 +66,7 @@
 //! are read at the same time, and committed as they come, so the newest blocks are in the tables long
 //! before all of the history is.
 //!
-//! **Each block is asked for once**, with its receipts if a table needs them, and gives the rows of all
+//! **Each block is asked for once**, with its receipts and traces if a table needs them, and gives the rows of all
 //! tables. Each table has its own commits, so one can be ahead of another for a while.
 //!
 //! - **History** goes straight to the tables, at +1. A pipeline of two tasks reads each range: it

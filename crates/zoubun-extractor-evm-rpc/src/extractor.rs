@@ -204,6 +204,12 @@ pub enum StartError {
         configured: u64,
     },
 
+    /// A table of traces is configured, and the node does not serve them
+    ///
+    /// No table was created or written to. See [what traces need](crate#what-traces-need).
+    #[error("the node does not serve the traces that a table needs")]
+    Traces(#[source] RpcError),
+
     /// The node did not say what is final
     #[error("failed to read what is final")]
     Head(#[source] RpcError),
@@ -228,7 +234,7 @@ impl StartError {
     /// before.
     fn is_transient(&self) -> bool {
         match self {
-            Self::ReadChain(err) | Self::Head(err) => err.is_outage(),
+            Self::ReadChain(err) | Self::Traces(err) | Self::Head(err) => err.is_outage(),
             Self::Plan(_) | Self::OtherChain { .. } => false,
             Self::Table { source, .. } => match &**source {
                 PrepareError::ResumePoint(ResumePointError::Block(err)) => err.is_outage(),
@@ -422,6 +428,10 @@ impl<T: Transport + 'static, W: Fn() -> WriterSetup + Send + Sync> Extraction<'_
                 reported,
                 configured,
             });
+        }
+        if self.plan.calls.traces {
+            let served = self.client.check_traces().await;
+            served.map_err(StartError::Traces)?;
         }
         let opened = self.plan.tables.iter().map(|table| self.open(table));
         let opened = try_join_all(opened).await?;
@@ -750,6 +760,7 @@ fn log_plan(plan: &Plan) {
     tracing::info!(
         whole_transactions = plan.calls.whole_transactions,
         receipts = plan.calls.receipts,
+        traces = plan.calls.traces,
         "calls planned"
     );
 }

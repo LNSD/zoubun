@@ -1,4 +1,4 @@
-//! The rows of the default tables, one typed record per kind of row.
+//! The rows of tables with every column, one typed record per kind of row.
 //!
 //! They state the columns a second time, apart from the catalog of the extractor and without its
 //! conversions. So a column that the extractor fills from another field differs from its record.
@@ -12,11 +12,13 @@ use zoubun_schema::typed_arrow::schema::{
 
 mod block;
 mod log;
+mod trace;
 mod transaction;
 
 pub use self::{
     block::Block,
     log::Log,
+    trace::Trace,
     transaction::Transaction,
 };
 

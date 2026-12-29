@@ -84,6 +84,8 @@ impl Plan {
             // Without them it is not known how many rows a table of logs has.
             receipts: has(RowKind::Log)
                 || columns.any(|column| column.method == Method::GetReceipts),
+            // No other kind of row has a field of them.
+            traces: has(RowKind::Trace),
         };
         Ok(Self { calls, tables })
     }

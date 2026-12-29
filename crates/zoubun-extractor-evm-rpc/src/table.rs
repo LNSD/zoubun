@@ -39,6 +39,10 @@ pub enum RowKind {
     Transaction,
     /// Each event that a contract emitted
     Log,
+    /// Each call, contract creation and self-destruct in a transaction, and each reward
+    ///
+    /// Only for a node that serves [`trace_block`](crate#what-traces-need).
+    Trace,
 }
 
 impl RowKind {
@@ -53,6 +57,7 @@ impl RowKind {
             Self::Block => &catalog::BLOCK,
             Self::Transaction => &catalog::TRANSACTION,
             Self::Log => &catalog::LOG,
+            Self::Trace => &catalog::TRACE,
         }
     }
 }

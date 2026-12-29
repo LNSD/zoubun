@@ -8,13 +8,15 @@
 //! | For | Sent as one batch |
 //! |---|---|
 //! | The head and what is final | `eth_getBlockByNumber` of `latest`, and of `finalized` unless a depth is configured |
-//! | The rows of a block, for all tables | `eth_getBlockByNumber`, and `eth_getBlockReceipts` if a table needs it |
+//! | The rows of a block, for all tables | `eth_getBlockByNumber`, and `eth_getBlockReceipts` and `trace_block` if a table needs them |
 //! | The chain | `eth_chainId` |
+//! | Whether the node has traces, if a table needs them | `trace_block` of `latest` |
 //!
 //! Blocks are asked for by number and never by hash. A table of transactions needs the block with whole
 //! transactions. Without one, only their hashes are asked for. Receipts are needed by a table of logs
 //! and by some [fields](crate#the-fields) of a transaction, and a node that lacks
-//! `eth_getBlockReceipts` can serve only the other tables.
+//! `eth_getBlockReceipts` can serve only the other tables. `trace_block` is sent only for a table of
+//! [traces](crate#what-traces-need).
 //!
 //! # New heads
 //!
@@ -105,7 +107,10 @@ pub use crate::{
     decode::Contradiction,
 };
 use crate::{
-    decode::Extracted,
+    decode::{
+        Calls,
+        Extracted,
+    },
     link::Link,
     logging,
     plan::Plan,
@@ -115,6 +120,7 @@ use crate::{
         RawBlock,
         RawLink,
         RawReceipt,
+        RawTrace,
         RawTransaction,
         RawTransactions,
     },
@@ -122,7 +128,12 @@ use crate::{
 
 const GET_BLOCK: &str = "eth_getBlockByNumber";
 const GET_RECEIPTS: &str = "eth_getBlockReceipts";
+const GET_TRACES: &str = "trace_block";
 const CHAIN_ID: &str = "eth_chainId";
+
+/// The code of a node that serves a method and does not have what was asked for. Some nodes answer
+/// `trace_block` with it where other methods answer `null`.
+const NOT_FOUND: i64 = -32001;
 
 const MIN_DELAY: Duration = Duration::from_millis(100);
 const MAX_DELAY: Duration = Duration::from_secs(5);
@@ -209,6 +220,25 @@ impl<T: Transport> Client<T> {
             })
             .await?;
         Ok(id.0)
+    }
+
+    /// Asks for the traces of the newest block, to learn whether the node has any.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the node refuses, for whatever reason but that it lacks the block. The codes for a
+    /// method that it does not serve differ too much between nodes to tell them apart.
+    pub(crate) async fn check_traces(&self) -> Result<(), RpcError> {
+        self.retry(|| async {
+            let call = Call::new(GET_TRACES, json!(["latest"]));
+            match self.ask([call]).await {
+                Err(RpcError::Refused {
+                    code: NOT_FOUND, ..
+                }) => Ok(()),
+                answer => answer.map(drop),
+            }
+        })
+        .await
     }
 
     /// The newest block.
@@ -322,7 +352,12 @@ impl<T: Transport> Client<T> {
             let whole = plan.calls.whole_transactions;
             let block = Call::new(GET_BLOCK, json!([hex(*at), whole]));
             let receipts = || Call::new(GET_RECEIPTS, json!([hex(*at)]));
-            [Some(block), plan.calls.receipts.then(receipts)]
+            let traces = || Call::new(GET_TRACES, json!([hex(*at)]));
+            [
+                Some(block),
+                plan.calls.receipts.then(receipts),
+                plan.calls.traces.then(traces),
+            ]
         });
         let reply = self.send(calls.flatten().collect()).await?;
         let (plan, numbers) = (Arc::clone(plan), numbers.to_vec());
@@ -382,7 +417,9 @@ impl<T: Transport> Client<T> {
         let methods = calls.each_ref().map(|call| call.method);
         let reply = self.send(calls.into()).await?;
         // SAFETY: one result came for each of the `N` calls.
-        Ok(results(&reply, &methods)?
+        let results = results(&reply, &methods)?.into_iter();
+        Ok(results
+            .collect::<Result<Vec<_>, _>>()?
             .try_into()
             .expect("there should be a result per call"))
     }
@@ -433,28 +470,59 @@ fn decode_blocks(
     reply: &[u8],
     numbers: &[BlockNum],
 ) -> Result<Vec<DecodedBlock>, RpcError> {
-    let methods: &[_] = if plan.calls.receipts {
-        &[GET_BLOCK, GET_RECEIPTS]
-    } else {
-        &[GET_BLOCK]
+    let Calls {
+        receipts, traces, ..
+    } = plan.calls;
+    let methods = [
+        Some(GET_BLOCK),
+        receipts.then_some(GET_RECEIPTS),
+        traces.then_some(GET_TRACES),
+    ];
+    let methods: Vec<_> = methods.into_iter().flatten().collect();
+    // One result came for each call, and the calls of a block are in the order of the methods.
+    let mut results = results(reply, &methods.repeat(numbers.len()))?.into_iter();
+    let mut next = || {
+        // SAFETY: each block takes one for each of its calls.
+        results.next().expect("there should be a result per call")
     };
-    // One result came for each call, so each block has as many as there are methods.
-    let results = results(reply, &methods.repeat(numbers.len()))?;
-    let blocks = numbers.iter().zip(results.chunks(methods.len()));
+    let mut answers = Vec::with_capacity(numbers.len());
+    for _ in numbers {
+        let block = next()?;
+        let receipts = receipts.then(&mut next).transpose()?;
+        let traces = traces.then(&mut next).map(|traces| match traces {
+            // Without the block there is nothing to refuse. With it, the node lost sight of it
+            // between the two answers. Other methods answer `null` then.
+            Err(RpcError::Refused { code, .. }) if code == NOT_FOUND || is_null(&block) => {
+                Ok(RawValue::NULL.to_owned())
+            }
+            traces => traces,
+        });
+        answers.push(Answers {
+            block,
+            receipts,
+            traces: traces.transpose()?,
+        });
+    }
+    let blocks = numbers.iter().zip(&answers);
     Ok(blocks
-        .map(|(at, answers)| {
-            decode_block(plan, *at, &answers[0], answers.get(1).map(AsRef::as_ref))
-        })
+        .map(|(at, answers)| decode_block(plan, *at, answers))
         .collect())
 }
 
-/// The rows of the block at `at`. `receipts` is `None` if they were not asked for.
-fn decode_block(
-    plan: &Plan,
-    at: BlockNum,
-    block: &RawValue,
-    receipts: Option<&RawValue>,
-) -> DecodedBlock {
+/// What the node answered for one block. A call that was not made has `None`.
+struct Answers {
+    block: Box<RawValue>,
+    receipts: Option<Box<RawValue>>,
+    traces: Option<Box<RawValue>>,
+}
+
+fn is_null(result: &RawValue) -> bool {
+    result.get() == "null"
+}
+
+/// The rows of the block at `at`.
+fn decode_block(plan: &Plan, at: BlockNum, answers: &Answers) -> DecodedBlock {
+    let block = &answers.block;
     let block = if plan.calls.whole_transactions {
         let block = decode::<Option<RawBlock<RawTransaction>>>(GET_BLOCK, block)?;
         block.map(|block| (block.header, RawTransactions::Whole(block.transactions)))
@@ -466,17 +534,35 @@ fn decode_block(
         return Ok(None);
     };
     is_at(at, header.link()).map_err(RpcError::Contradiction)?;
-    let receipts = receipts.map(|receipts| {
+    let receipts = answers.receipts.as_ref().map(|receipts| {
         let receipts = decode::<Option<Vec<RawReceipt>>>(GET_RECEIPTS, receipts)?;
         receipts.ok_or(RpcError::Contradiction(Contradiction::NoReceipts(at)))
     });
-    let block = Extracted::new(header, transactions, receipts.transpose()?)
-        .map_err(RpcError::Contradiction)?;
+    let traces = answers.traces.as_ref().map(|traces| {
+        let traces = decode::<Option<Vec<RawTrace>>>(GET_TRACES, traces)?;
+        traces.ok_or(RpcError::Contradiction(Contradiction::NoTraces(at)))
+    });
+    let block = Extracted::new(
+        header,
+        transactions,
+        receipts.transpose()?,
+        traces.transpose()?,
+    );
+    let block = block.map_err(RpcError::Contradiction)?;
     plan.rows(&block).map(Some).map_err(RpcError::Content)
 }
 
-/// Splits the reply to a batch into the results of its calls, in the order of `methods`.
-fn results(reply: &[u8], methods: &[&'static str]) -> Result<Vec<Box<RawValue>>, RpcError> {
+/// The result of one call, or why it has none.
+type CallResult = Result<Box<RawValue>, RpcError>;
+
+/// Splits the reply to a batch into the results of its calls, one for each of `methods` and in their
+/// order.
+///
+/// # Errors
+///
+/// Fails if the reply as a whole is a refusal or no JSON-RPC. What is wrong with one call is in its
+/// place.
+fn results(reply: &[u8], methods: &[&'static str]) -> Result<Vec<CallResult>, RpcError> {
     // A node that takes no part of a batch answers with one error for all.
     if reply.trim_ascii_start().starts_with(b"{") {
         let answer: Answer = serde_json::from_slice(reply).map_err(RpcError::Reply)?;
@@ -502,7 +588,7 @@ fn results(reply: &[u8], methods: &[&'static str]) -> Result<Vec<Box<RawValue>>,
             (None, None) => Err(RpcError::NoAnswer { method }),
         }
     });
-    results.collect()
+    Ok(results.collect())
 }
 
 /// Errors returned by the requests of a [`Client`].

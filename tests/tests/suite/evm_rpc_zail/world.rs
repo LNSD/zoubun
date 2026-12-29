@@ -202,6 +202,22 @@ impl World {
         [blocks.await, transactions.await, logs.await]
     }
 
+    /// Waits until the table of traces is at the newest block as well, and reads it. No other method
+    /// waits for this table, because it is not among [`TABLES`].
+    pub async fn traces(&self, extractor: &Extractor) -> TableLog {
+        let head = self.anvil.tagged("latest").await;
+        self.until(
+            &format!("the traces are at {head}"),
+            extractor,
+            async || {
+                let progress = self.progress(RowKind::Trace).await;
+                progress.is_some_and(|table| table.is_at(&head))
+            },
+        )
+        .await;
+        log::read(&self.root(), self.name(RowKind::Trace)).await
+    }
+
     /// Every table that the registry holds.
     pub async fn registered(&self) -> Vec<(TableName, GroupId)> {
         log::registered(&self.root()).await

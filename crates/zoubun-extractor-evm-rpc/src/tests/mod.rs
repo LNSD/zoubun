@@ -9,3 +9,4 @@ mod numeric;
 mod plan;
 mod restarts;
 mod schemas;
+mod traces;

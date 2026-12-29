@@ -25,6 +25,7 @@ use zoubun_extractor_evm_rpc_testing::{
     records::{
         Block,
         Log,
+        Trace,
         Transaction,
         to_batch,
     },
@@ -46,6 +47,7 @@ pub struct ExpectedBlock {
     blocks: Vec<String>,
     transactions: Vec<String>,
     logs: Vec<String>,
+    traces: Vec<String>,
 }
 
 impl ExpectedBlock {
@@ -55,6 +57,7 @@ impl ExpectedBlock {
             RowKind::Block => &self.blocks,
             RowKind::Transaction => &self.transactions,
             RowKind::Log => &self.logs,
+            RowKind::Trace => &self.traces,
         }
     }
 }
@@ -83,6 +86,11 @@ async fn block_at(anvil: &Anvil, number: u64) -> ExpectedBlock {
     let range = json!([{ "fromBlock": tag, "toBlock": tag }]);
     let logs = anvil.call("eth_getLogs", range).await;
     let logs = list(&logs).iter().map(|raw| log(&header, raw)).collect();
+    let raw_traces = anvil.call("trace_block", json!([tag])).await;
+    let raw_traces = list(&raw_traces);
+    let traces = (0..).zip(raw_traces);
+    let traces = traces.map(|(index, raw)| trace(&header, index, raw, raw_traces));
+    let traces = traces.collect::<Vec<_>>();
     ExpectedBlock {
         id: BlockId {
             number,
@@ -91,6 +99,7 @@ async fn block_at(anvil: &Anvil, number: u64) -> ExpectedBlock {
         blocks: rows(&to_batch(vec![header])),
         transactions: rows(&to_batch(transactions)),
         logs: rows(&to_batch::<Log>(logs)),
+        traces: rows(&to_batch(traces)),
     }
 }
 
@@ -197,6 +206,52 @@ fn log(block: &Block, raw: &Value) -> Log {
     }
 }
 
+/// The row of `raw`, which is one of `all` traces of the block.
+fn trace(block: &Block, trace_index: u32, raw: &Value, all: &[Value]) -> Trace {
+    let (action, result) = (&raw["action"], &raw["result"]);
+    let trace_type = text(&raw["type"]);
+    // Each kind of entry names the two accounts and the amount in its own way. A create has no second
+    // account, and no field is called `none`, so it reads as missing.
+    let (from, to, value) = match trace_type.as_str() {
+        "call" => ("from", "to", "value"),
+        "create" => ("from", "none", "value"),
+        "suicide" => ("address", "refundAddress", "balance"),
+        kind => panic!("Anvil should have no {kind}"),
+    };
+    // All that is above the entry, and the entry itself.
+    let path = list(&raw["traceAddress"]);
+    let mut above = all.iter().filter(|other| {
+        other["transactionHash"] == raw["transactionHash"]
+            && path.starts_with(list(&other["traceAddress"]))
+    });
+    Trace {
+        block_num: block.block_num,
+        block_hash: fixed(&raw["blockHash"]),
+        timestamp: block.timestamp,
+        tx_hash: present(&raw["transactionHash"], fixed),
+        tx_index: present(&raw["transactionPosition"], position),
+        trace_index,
+        trace_address: path.iter().map(position).collect(),
+        subtraces: position(&raw["subtraces"]),
+        trace_type,
+        call_type: present(&action["callType"], text),
+        from: present(&action[from], fixed),
+        to: present(&action[to], fixed),
+        value: Uint256::new(big(&action[value])),
+        gas: present(&action["gas"], number),
+        gas_used: present(&result["gasUsed"], number),
+        input: present(&action["input"], bytes),
+        init: present(&action["init"], bytes),
+        output: present(&result["output"], bytes),
+        code: present(&result["code"], bytes),
+        created_address: present(&result["address"], fixed),
+        creation_method: present(&action["creationMethod"], text),
+        reward_type: None,
+        error: present(&raw["error"], text),
+        status: above.all(|entry| entry["error"].is_null()),
+    }
+}
+
 /// A field that a node leaves out, or writes as null, has no value.
 fn present<T>(raw: &Value, read: impl FnOnce(&Value) -> T) -> Option<T> {
     (!raw.is_null()).then(|| read(raw))
@@ -204,6 +259,16 @@ fn present<T>(raw: &Value, read: impl FnOnce(&Value) -> T) -> Option<T> {
 
 fn list(raw: &Value) -> &[Value] {
     raw.as_array().expect("the field should be a list")
+}
+
+fn text(raw: &Value) -> String {
+    raw.as_str().expect("the field should be a text").to_owned()
+}
+
+/// A position in a trace, which is a number in the JSON.
+fn position(raw: &Value) -> u32 {
+    let number = raw.as_u64().and_then(|number| u32::try_from(number).ok());
+    number.expect("the field should be a small number")
 }
 
 fn digits(raw: &Value) -> &str {

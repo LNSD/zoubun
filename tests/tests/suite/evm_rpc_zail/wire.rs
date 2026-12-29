@@ -15,7 +15,7 @@ use zoubun_extractor_evm_rpc::rpc::{
 };
 
 /// Every look at the head of the chain asks for this block, and nothing else does.
-const LOOK: &str = "\"latest\"";
+const LOOK: &str = "[\"latest\",false]";
 
 /// Clones share everything.
 #[derive(Debug, Clone)]

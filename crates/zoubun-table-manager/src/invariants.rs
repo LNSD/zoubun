@@ -38,3 +38,15 @@ pub fn told_is_registered<'a>(
 ) -> bool {
     tables.into_iter().any(|table| table == told)
 }
+
+/// The tables `read` from the log hold every one that a claimant was told of before the read began.
+///
+/// It needs a store whose listing shows every entry. The other rules do not: a claimant that misses
+/// an entry is refused its number, but a reader that misses one takes the table for unregistered.
+pub fn log_has_told<'a>(
+    told: impl IntoIterator<Item = &'a Registration>,
+    read: &[Registration],
+) -> bool {
+    let mut told = told.into_iter();
+    told.all(|told| told_is_registered(told, read))
+}

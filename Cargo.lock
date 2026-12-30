@@ -4552,13 +4552,10 @@ dependencies = [
 name = "zoubun-diff"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "arrow-array",
  "arrow-schema",
  "futures",
  "proptest",
- "quint-connect",
- "serde",
  "stateright",
  "thiserror",
  "tokio",

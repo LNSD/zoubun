@@ -1,8 +1,10 @@
 //! What must hold of every ring, in whatever order its writer and readers take their steps.
 //!
-//! Written once: the model check, the model test and the replay of `specs/ring.qnt` call the same
-//! predicates, which have the names they have there. A predicate judges a [`Ring`] together with a
-//! [`Witness`], because the ring forgets what these are about.
+//! Written once: the model check and the model test call the same predicates. A predicate judges a
+//! [`Ring`] together with a [`Witness`], because the ring forgets what these are about.
+//!
+//! [`boundary_is_branch`] and [`retract_after_insert`] are what a reader is promised. Most of the
+//! others are about slots, generations and finality, which are how the ring keeps that promise.
 
 use std::collections::BTreeSet;
 
@@ -20,7 +22,7 @@ use super::{
 };
 
 /// Every invariant, with its name.
-pub fn all<L: Link, R: Clone>() -> [(&'static str, Predicate<L, R>); 11] {
+pub fn all<L: Link, R: Clone>() -> [(&'static str, Predicate<L, R>); 12] {
     [
         ("weight_in_range", weight_in_range),
         ("retract_after_insert", retract_after_insert),
@@ -33,6 +35,7 @@ pub fn all<L: Link, R: Clone>() -> [(&'static str, Predicate<L, R>); 11] {
         ("no_partial_withdrawal", no_partial_withdrawal),
         ("released_is_delivered", released_is_delivered),
         ("writer_is_never_stuck", writer_is_never_stuck),
+        ("waits_only_if_needed", waits_only_if_needed),
     ]
 }
 
@@ -190,6 +193,23 @@ pub fn released_is_delivered<L: Link, R: Clone>(_: &Ring<L, R>, witness: &Witnes
 pub fn writer_is_never_stuck<L: Link, R: Clone>(ring: &Ring<L, R>, _: &Witness<L>) -> bool {
     let mut readers = ring.readers().iter().flatten();
     readers.any(|reader| reader.next() < ring.write()) || ring.has_room()
+}
+
+/// The next entry has room exactly if every reader has read the entry whose slot it takes, and does
+/// not have to give that entry back any more.
+pub fn waits_only_if_needed<L: Link, R: Clone>(ring: &Ring<L, R>, witness: &Witness<L>) -> bool {
+    let Some(old) = witness.written.len().checked_sub(ring.slots().len()) else {
+        return ring.has_room();
+    };
+    let is_orphan = witness.written[old].orphaned_by.is_some();
+    let mut readers = ring.readers().iter().zip(&witness.nets);
+    let is_free = readers.all(|(reader, net)| {
+        reader.as_ref().is_none_or(|reader| {
+            let is_owed = is_orphan && net[old] == 1;
+            at(reader.next()) > old && !is_owed
+        })
+    });
+    ring.has_room() == is_free
 }
 
 /// All that a ring did, which the ring itself forgets. It grows with every entry.
